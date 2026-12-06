@@ -1,0 +1,9 @@
+*.o
+*.so
+*.a
+nto/*/dll*/
+!nto/*/dll*/Makefile
+build/
+out/
+*.log.tmp
+__pycache__/
