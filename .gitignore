@@ -1,9 +1,7 @@
 *.o
 *.so
+*.so.*
+*.pinfo
+*.use
 *.a
-nto/*/dll*/
-!nto/*/dll*/Makefile
-build/
-out/
-*.log.tmp
-__pycache__/
+*.dep
