@@ -66,7 +66,8 @@ log "QEMU: $("$QEMU" --version | head -1); kernel $(file -b "$IMG/bzImage" | gre
 	-device vhost-user-test-device-pci,chardev=vhu0,virtio-id=36,num_vqs=3,config_size=16 \
 	-display none -serial file:"$RUN/lnx-serial.log" \
 	-monitor unix:"$RUN/lnx-mon.sock",server,nowait \
-	-pidfile "$RUN/lnx-qemu.pid" -daemonize >> "$RUN/qemu-lnx.log" 2>&1
+	-pidfile "$RUN/lnx-qemu.pid" -daemonize >> "$RUN/qemu-lnx.log" 2>&1 \
+	|| { log "ERROR: QEMU did not start: $(tail -1 "$RUN/qemu-lnx.log")"; exit 1; }
 log "QEMU pid $(cat "$RUN/lnx-qemu.pid"); waiting for LINUX-GUEST-READY"
 for i in $(seq 120); do grep -q "LINUX-GUEST-READY" "$RUN/lnx-serial.log" && break; sleep 0.5; done
 grep -q "LINUX-GUEST-READY" "$RUN/lnx-serial.log" || { log "ERROR: guest did not come up"; exit 1; }

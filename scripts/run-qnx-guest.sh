@@ -65,7 +65,8 @@ log "QEMU: $("$QEMU" --version | head -1)"
 	-device vhost-user-test-device-pci,chardev=can0,virtio-id=36,num_vqs=3,config_size=16 \
 	-display none -serial file:"$RUN/qnx-serial.log" \
 	-monitor unix:"$RUN/qnx-mon.sock",server,nowait \
-	-pidfile "$RUN/qnx-qemu.pid" -daemonize >> "$RUN/qemu-qnx.log" 2>&1
+	-pidfile "$RUN/qnx-qemu.pid" -daemonize >> "$RUN/qemu-qnx.log" 2>&1 \
+	|| { log "ERROR: QEMU did not start: $(tail -1 "$RUN/qemu-qnx.log")"; exit 1; }
 log "QEMU pid $(cat "$RUN/qnx-qemu.pid"); waiting for \"Startup complete\""
 for i in $(seq 120); do grep -q "Startup complete" "$RUN/qnx-serial.log" && break; sleep 0.5; done
 grep -q "Startup complete" "$RUN/qnx-serial.log" || { log "ERROR: guest did not finish startup"; exit 1; }
