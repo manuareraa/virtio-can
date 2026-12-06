@@ -5,8 +5,8 @@
  * metrics. Written for this project; no code copied from other CAN tools.
  *
  *   vcantool IF send ID#HEX [-n N]         send frames (ID 3 hex digits = SFF, 8 = EFF; ## = CAN FD)
- *   vcantool IF dump [-n N]                print received frames
- *   vcantool IF echo [-n N]                reply to every frame with id+1, same payload
+ *   vcantool IF dump [-n N] [-t S]         print received frames (-t: exit after S idle seconds)
+ *   vcantool IF echo [-n N] [-i ID] [-t S] reply to frames with id ID (default 123) with id+1, same payload
  *   vcantool IF ping [-n N] [-i ID] [--fd] round trip via a peer running echo; prints p50/p99/max
  *   vcantool IF flood [-n N] [-i ID] [-r FPS] [--fd] send N frames carrying a 64-bit sequence number
  *   vcantool IF check [-n N] [-i ID] [-t S] receive and verify the sequence: loss, reorder, duplicates, fps
@@ -36,6 +36,7 @@ static long g_count = 1;
 static int  g_count_set;
 static uint32_t g_id = 0x123;
 static int  g_timeout_s = 10;
+static int  g_timeout_set;
 static long g_rate;            /* flood pacing, frames/s; 0 = as fast as possible */
 
 static uint64_t now_ns(void)
@@ -276,7 +277,7 @@ int main(int argc, char **argv)
 	for (int i = 3; i < argc; i++) {
 		if (!strcmp(argv[i], "-n") && i + 1 < argc) { g_count = atol(argv[++i]); g_count_set = 1; }
 		else if (!strcmp(argv[i], "-i") && i + 1 < argc) g_id = (uint32_t)strtoul(argv[++i], NULL, 16);
-		else if (!strcmp(argv[i], "-t") && i + 1 < argc) g_timeout_s = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "-t") && i + 1 < argc) { g_timeout_s = atoi(argv[++i]); g_timeout_set = 1; }
 		else if (!strcmp(argv[i], "-r") && i + 1 < argc) g_rate = atol(argv[++i]);
 		else if (!strcmp(argv[i], "--fd")) g_fd_mode = 1;
 		else frame = argv[i];
@@ -295,10 +296,14 @@ int main(int argc, char **argv)
 		bool echo = cmd[0] == 'e';
 		struct canfd_frame f;
 		for (long i = 0; !g_count_set || i < g_count; i++) {
-			ssize_t n = rx(s, &f, -1);
-			if (n <= 0) { perror("read"); return 1; }
+			ssize_t n = rx(s, &f, g_timeout_set ? g_timeout_s * 1000 : -1);
+			if (n == 0) return 0;           /* idle timeout */
+			if (n < 0) { perror("read"); return 1; }
 			if (echo) {
+				/* Answer only the ping id: two echoers on one bus would
+				 * otherwise bounce each other's replies forever. */
 				if (f.can_id & (CAN_ERR_FLAG | CAN_RTR_FLAG)) continue;
+				if ((f.can_id & CAN_EFF_MASK) != (g_id & CAN_EFF_MASK)) continue;
 				f.can_id = (f.can_id & CAN_EFF_FLAG) | (((f.can_id & CAN_EFF_MASK) + 1) &
 				    ((f.can_id & CAN_EFF_FLAG) ? CAN_EFF_MASK : CAN_SFF_MASK));
 				tx(s, &f, n == (ssize_t)CANFD_MTU);
