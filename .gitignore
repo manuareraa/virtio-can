@@ -5,3 +5,5 @@
 *.use
 *.a
 *.dep
+tools/vcantool/vcantool.qnx-*
+tools/vcantool/vcantool.linux-*
