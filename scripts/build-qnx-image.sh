@@ -8,7 +8,7 @@
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 : "${QNX_SDP:=$HOME/qnx800}"                          # QNX SDP 8.0 install
-: "${SOCKETCAN_DIR:=$HOME/vc-src/socketcan}"         # github.com/qnx-ports/socketcan checkout
+: "${SOCKETCAN_DIR:=$HOME/vc-src/socketcan}"         # github.com/qnx/socketcan checkout (scripts/setup-host.sh)
 : "${VC_BUILD:=$HOME/vc-build}"
 : "${IMGDIR:=$VC_BUILD/qnxvm}"                        # mkqnximage working dir (output/ inside)
 : "${KEY:=$VC_BUILD/keys/vc_qnx}"                     # throwaway test key for root ssh into the guest
