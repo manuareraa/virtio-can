@@ -50,7 +50,8 @@
 #define VTCAN_RX_BUF_SZ     ((uint32_t)sizeof(struct virtio_can_frame))   /* 80 */
 #define VTCAN_CTRL_TIMEOUT_US 1000000
 #define VTCAN_MAX_DEVS      8
-#define VTCAN_INTR_PRIO     21      /* pulse priority, io-sock default */
+#define VTCAN_INTR_PRIO     21      /* default interrupt thread priority (as io-sock's own threads);
+                                       change at run time: sysctl -w hw.vtcan.N.irq_prio=P */
 
 static int vtcan_debug = 0;
 static int s_drvr_ver = IOSOCK_VERSION_CUR;
@@ -74,6 +75,7 @@ struct vtcan_softc {
 	struct qpci         pci;
 	struct qpci_intr    intr;
 	pthread_t           itid;       /* interrupt kthread, 0 if none */
+	int                 irq_prio;   /* its priority (hw.vtcan.N.irq_prio) */
 	struct sysctl_ctx_list sctx;
 	bool                sctx_init;
 	struct vtpci        vp;
@@ -650,16 +652,20 @@ vtcan_hook_irq(struct vtcan_softc *sc)
 	struct thread *td;
 	int err;
 
-	err = qpci_intr_attach(&sc->pci, VTCAN_INTR_PRIO, &sc->intr);
+	err = qpci_intr_attach(&sc->pci, sc->irq_prio, &sc->intr);
 	if (err != 0)
 		return (err);
-	if (kthread_add(vtcan_intr_thread, sc, &proc0, &td, KTHREAD_JOIN, 0,
-	    "%s_intr", sc->name) != 0) {
-		err = errno != 0 ? errno : ENOMEM;
+	err = kthread_add(vtcan_intr_thread, sc, &proc0, &td, KTHREAD_JOIN, 0,
+	    "%s_intr", sc->name);
+	if (err != 0) {
 		qpci_intr_detach(&sc->intr);
 		return (err);
 	}
 	sc->itid = (pthread_t)td->td_pt_tid;
+	/* The interrupt channel has fixed priority (qnxpci.c), so this, not the
+	 * pulse, sets the priority the interrupt work runs at. */
+	if ((err = pthread_setschedprio(sc->itid, sc->irq_prio)) != 0)
+		VTLOG(sc, "pthread_setschedprio(%d) failed (%d)\n", sc->irq_prio, err);
 	return (0);
 }
 
@@ -727,6 +733,28 @@ vtcan_setup_dma(struct vtcan_softc *sc)
 	return (0);
 }
 
+/* hw.vtcan.N.irq_prio: priority of the interrupt thread, which does all Rx
+ * and Tx-completion work. Lets an integrator rank CAN against the rest of
+ * the system; a write takes effect at once. */
+static int
+vtcan_sysctl_irq_prio(SYSCTL_HANDLER_ARGS)
+{
+	struct vtcan_softc *sc = arg1;
+	int prio = sc->irq_prio, err;
+
+	err = sysctl_handle_int(oidp, &prio, 0, req);
+	if (err != 0 || req->newptr == NULL)
+		return (err);
+	if (prio < 1 || prio > 254)
+		return (EINVAL);
+	if (sc->itid != 0 && (err = pthread_setschedprio(sc->itid, prio)) != 0)
+		return (err);
+	sc->irq_prio = prio;
+	if (vtcan_debug >= 1)
+		VTLOG(sc, "interrupt thread priority %d\n", prio);
+	return (0);
+}
+
 static void
 vtcan_add_sysctls(struct vtcan_softc *sc)
 {
@@ -757,6 +785,8 @@ vtcan_add_sysctls(struct vtcan_softc *sc)
 	SYSCTL_ADD_U16(ctx, kids, OID_AUTO, "tx_slots", CTLFLAG_RD, &sc->ntx, 0, "TX slots in Txq");
 	SYSCTL_ADD_U16(ctx, kids, OID_AUTO, "rx_buffers", CTLFLAG_RD, &sc->nrx, 0, "RX buffers in Rxq");
 	SYSCTL_ADD_INT(ctx, kids, OID_AUTO, "irq", CTLFLAG_RD, &sc->pci.irq, 0, "INTx vector");
+	SYSCTL_ADD_PROC(ctx, kids, OID_AUTO, "irq_prio", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE,
+	    sc, 0, vtcan_sysctl_irq_prio, "I", "interrupt thread priority (1-254), takes effect at once");
 }
 
 /* Attach the idx'th VIRTIO CAN PCI function. ENODEV = no such function. */
@@ -775,6 +805,7 @@ vtcan_attach(int idx, struct vtcan_softc **out)
 	/* 0 is a valid channel/connection id: mark "not attached" so that
 	 * vtcan_detach() after an early failure does not detach io-sock's own. */
 	sc->intr.chid = sc->intr.coid = sc->intr.iid = -1;
+	sc->irq_prio = VTCAN_INTR_PRIO;
 	sc->unit = idx;
 	snprintf(sc->name, sizeof(sc->name), "vtcan%d", idx);
 	err = qpci_open((unsigned)idx, VIRTIO_PCI_VENDOR_ID,

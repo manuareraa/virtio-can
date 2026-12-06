@@ -212,10 +212,12 @@ vtq_alloc(struct vtpci *vp, struct vtq *q, uint16_t index, uint16_t maxsize, uin
 	size = CR2(VPCI_COMMON_Q_SIZE);
 	if (size == 0)
 		return (ENOENT);
-	if (size > maxsize) {
-		/* Queue sizes in split mode need not be powers of 2 in 1.x, but
-		 * keep them so for simplicity: largest power of 2 <= maxsize. */
-		size = maxsize;
+	if (size > maxsize || (size & (size - 1)) != 0) {
+		/* Split virtqueue sizes are powers of 2 and the ring index math
+		 * below relies on it. The driver may lower Queue Size: use the
+		 * largest power of 2 <= min(size, maxsize). */
+		if (size > maxsize)
+			size = maxsize;
 		while (size & (size - 1))
 			size &= size - 1;
 		CW2(VPCI_COMMON_Q_SIZE, size);

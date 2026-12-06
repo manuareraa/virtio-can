@@ -136,7 +136,9 @@ qpci_intr_attach(struct qpci *p, int prio, struct qpci_intr *in)
 	in->irq = p->irq;
 	if (p->irq < 0)
 		return (ENXIO);
-	in->chid = ChannelCreate(_NTO_CHF_PRIVATE);
+	/* Fixed priority: the receiving thread keeps its own priority (set by
+	 * the caller) instead of taking the pulse priority. */
+	in->chid = ChannelCreate(_NTO_CHF_PRIVATE | _NTO_CHF_FIXED_PRIORITY);
 	if (in->chid == -1)
 		return (errno);
 	in->coid = ConnectAttach(0, 0, in->chid, _NTO_SIDE_CHANNEL, 0);
