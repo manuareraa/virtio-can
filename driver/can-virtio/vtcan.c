@@ -13,9 +13,10 @@
  *   Rxq:  every descriptor is a device-writable 80-byte buffer (header + 64).
  *   Ctrlq: one request at a time, polled (START/STOP are rare).
  * PCI: the function is found and owned through the QNX pci-server API
- *   (qnxpci.c), because io-sock's mods-pci only enumerates network-class
- *   functions and VIRTIO CAN is class 0x07/0x80. The module is therefore a
- *   pseudo-device (DECLARE_MODULE), like the Apache-2.0 can-dummy board.
+ *   (qnxpci.c): as an io-sock PCI driver its probe was never called for
+ *   this function (class 0x07/0x80; observed, see README "Platform
+ *   finding"). The module is therefore a pseudo-device (DECLARE_MODULE),
+ *   like the Apache-2.0 can-dummy board.
  * Interrupts: legacy INTx delivered as a pulse (InterruptAttachEvent) to a
  *   kthread that reads the ISR status register (read clears it), services
  *   the queues and unmasks the line.
@@ -771,6 +772,9 @@ vtcan_attach(int idx, struct vtcan_softc **out)
 
 	*out = NULL;
 	sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_ZERO);
+	/* 0 is a valid channel/connection id: mark "not attached" so that
+	 * vtcan_detach() after an early failure does not detach io-sock's own. */
+	sc->intr.chid = sc->intr.coid = sc->intr.iid = -1;
 	sc->unit = idx;
 	snprintf(sc->name, sizeof(sc->name), "vtcan%d", idx);
 	err = qpci_open((unsigned)idx, VIRTIO_PCI_VENDOR_ID,

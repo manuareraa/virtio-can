@@ -86,13 +86,15 @@ Design points:
 
 The first version of the driver was a normal io-sock PCI driver
 (`DRIVER_MODULE(..., pci, ...)`). Its probe was never called, although
-`pci-tool` listed the VIRTIO CAN function (class 0x07/0x80). io-sock's
-`mods-pci.so` did not offer that function to drivers; io-sock's PCI drivers
-are network drivers. So `devs-can-virtio.so` finds and owns its function
+`pci-tool` listed the VIRTIO CAN function (class 0x07/0x80). In other
+words, io-sock's PCI bus module (`mods-pci.so`) did not offer that function
+to our driver. We tested only this one device; our reading is that io-sock's
+PCI attachment is meant for network drivers, but we did not confirm that or
+test other device classes. So `devs-can-virtio.so` finds and owns its function
 through the public pci-server API, as a QNX resource-manager driver does, and
 loads as a pseudo-device module (`SI_SUB_PSEUDO`, like the Apache-2.0
-`can-dummy` board). This is useful to anyone writing a PCI CAN driver for
-io-sock.
+`can-dummy` board). Anyone writing a PCI CAN driver for io-sock may run into
+the same thing, and this approach avoids it.
 
 ## QNX evidence
 
@@ -129,7 +131,11 @@ log every step to `~/vc-build/logs/`.
 
 - An x86_64 Linux host with `/dev/kvm` and the `vcan` kernel module.
 - QNX SDP 8.0, installed with the QNX Software Center under your own myQNX
-  licence (default path `$HOME/qnx800`; override it with `QNX_SDP=`).
+  licence (default path `$HOME/qnx800`; override it with `QNX_SDP=`). The
+  scripts use `qcc`, `mkqnximage`, io-sock and pci-server from the SDP; our
+  host has the base `com.qnx.qnx800` package and
+  `com.qnx.qnx800.quickstart.qemu`. The CAN stack is built from
+  [qnx/socketcan](https://github.com/qnx/socketcan), not from a QNX package.
 
 **1. Host pieces (one time, safe to re-run)**
 
@@ -215,7 +221,7 @@ reorder, duplicate and corruption check).
 ## Results
 
 Run `20261206T140455Z`: driver `1703df7`, backend `vhost-device-can`
-`45be8b0`, QEMU 11.1.4, host i7-13620H (16 threads) on WSL2 Linux 6.18. The
+`ff9c679` plus the two patches in `backend/patches` (local commit `45be8b0`), QEMU 11.1.4, host i7-13620H (16 threads) on WSL2 Linux 6.18. The
 raw logs and generated tables are in [`results/20261206T140455Z`](results/20261206T140455Z/summary.md).
 
 **Round trip.** One side pings and the other echoes. 10,000 frames per row:
@@ -250,20 +256,24 @@ way, plus the 39,258 limit-run frames described below.
 **Where it stops.** With no pacing, Linux's `virtio_can` completes a send as
 soon as the backend writes it to the host socket, so it can offer 235,914
 frames/s. In that 100,000-frame burst toward QNX, 39,258 frames reached the
-driver and 21,763 reached the application. The losses happen before the
-driver (host side) and above it (socket buffer); the driver dropped none.
-An earlier 100k-frame probe lost nothing at 30,000 fps for classic frames and
-lost 4.3% at 50,000 fps. CAN has no flow control, so a real bus behaves the
-same way: a receiver that falls behind loses frames.
+driver and 21,763 reached the application. The driver passed on every frame
+it received (`rx_dropped` 0). The other 60,742 never reached it: the backend
+had no free Rx buffer to put them in (the driver keeps 64 posted) and they
+were lost on the host side. The gap between 39,258 and 21,763 is the
+application's socket buffer overflowing. More Rx buffers would move the
+limit, not remove it: CAN has no flow control, so a real bus behaves the same
+way, and a receiver that falls behind loses frames.
 
 ## Limits
 
 - **Transport:** legacy INTx only (no MSI-X), memory BARs only, and no
   `EVENT_IDX`. DMA addresses are guest-physical, so there is no IOMMU or
   SMMU translation.
-- **Throughput:** with no flow control, about 20–30k frames/s Linux → QNX is
-  lossless on this host, and about 14k frames/s QNX → Linux unpaced. This is
-  enough for real CAN rates, but not a stress-test ceiling.
+- **Throughput:** with no flow control, Linux → QNX at 20,000 frames/s
+  (paced) and QNX → Linux unpaced (about 14,000 frames/s) were lossless over
+  1M frames each on this host. Unpaced Linux → QNX loses frames (see "Where
+  it stops"). 20,000 frames/s is five times a full 500 kbit/s bus, but it is
+  not a stress-test ceiling.
 - **Features:** no RTR frames (the demo backend does not offer
   `VIRTIO_CAN_F_RTR_FRAMES`). `LATE_TX_ACK` is negotiated if offered, but the
   demo backend completes Tx synchronously.

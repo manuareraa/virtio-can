@@ -1,5 +1,5 @@
 # Build: make qnx (needs qnxsdp-env.sh and SOCKETCAN_DIR) or make linux
-SOCKETCAN_DIR ?= ../../third_party/socketcan
+SOCKETCAN_DIR ?= $(HOME)/vc-src/socketcan
 CFLAGS_COMMON = -O2 -Wall -Wextra -Werror -std=gnu11
 all: qnx linux
 qnx: vcantool.qnx-x86_64

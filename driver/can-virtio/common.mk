@@ -11,7 +11,7 @@ PINFO DESCRIPTION=VIRTIO 1.4 CAN device driver for io-sock SocketCAN, virtio-pci
 endef
 
 # Path to a qnx/socketcan checkout (Apache-2.0). Default: ../../third_party/socketcan
-SOCKETCAN_DIR ?= $(PROJECT_ROOT)/../../third_party/socketcan
+SOCKETCAN_DIR ?= $(HOME)/vc-src/socketcan   # qnx/socketcan checkout (scripts/setup-host.sh)
 EXTRA_INCVPATH += $(SOCKETCAN_DIR)/lib/can/public
 
 # pci-server client library (qnxpci.c)
