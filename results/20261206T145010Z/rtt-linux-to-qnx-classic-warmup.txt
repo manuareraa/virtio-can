@@ -1,0 +1,2 @@
+ping: sent 20 ok 20 lost 0 mismatched 0 classic8
+rtt_us min 545.0 p50 738.0 p90 1262.6 p99 1469.2 p999 1469.2 max 1469.2

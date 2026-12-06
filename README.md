@@ -16,12 +16,16 @@ both directions.
   1,800 lines of C, Apache-2.0) written from the VIRTIO 1.4 specification.
   An unmodified QNX application using the standard SocketCAN API on `can0` now
   talks to a Linux VM and the host over one virtual bus.
-- **Proof, from the committed logs in [`results/20261206T140455Z`](results/20261206T140455Z/summary.md):**
+- **Proof, from the committed logs in [`results/20261206T145010Z`](results/20261206T145010Z/summary.md):**
   - 4 streams of 1,000,000 frames each (classic and FD64, both directions):
     0 lost, 0 reordered, 0 duplicates, 0 corrupt.
-  - QNX ↔ Linux round trip: p50 381–406 µs, p99 551–699 µs over 40,000 echoes,
+  - QNX ↔ Linux round trip: p50 384–426 µs, p99 594–943 µs over 40,000 echoes,
     0 lost.
   - The driver dropped no frames (`rx_dropped 0`, `tx_queue_full 0`).
+  - With every QNX CPU busy at application priority, the round trip stays at
+    p50 430 µs / p99 685 µs, because the driver's interrupt thread runs at a
+    higher, run-time-settable priority
+    ([`results/20261206T145521Z-rtload`](results/20261206T145521Z-rtload/summary.md)).
 - **Who it is for:** a team that wants to CI-test a QNX ECU image against a
   virtual vehicle bus: boot the image in QEMU, drive it with recorded or
   simulated CAN traffic from Linux, and check what it sends back. No hardware,
@@ -64,7 +68,7 @@ Inside the driver ([`driver/can-virtio`](driver/can-virtio)):
 | `virtio_can_spec.h` | Wire format from VIRTIO 1.4 section 5.21: feature bits, `virtio_can_tx_out`/`rx`/`control_out`, result and status codes |
 | `vtpci.c/h` | virtio-pci "modern" transport (spec 4.1): finds the capabilities, maps BARs, negotiates features, sets up split virtqueues (spec 2.7) |
 | `qnxpci.c/h` | QNX side: pci-server lookup (`pci_device_find`, `pci_device_attach`, `pci_device_read_ba`), `mmap_device_memory`, INTx as a pulse via `InterruptAttachEvent` |
-| `vtcan.c` | The SocketCAN board: `sockcan_alloc`/`sockcan_register`/`sockcan_output`; Tx path with 32 virtqueue slots plus a 1,024-frame software queue; 64 Rx buffers of 80 bytes; control queue START/STOP with a 1 s timeout; bus-off handling; `hw.vtcan.N.*` sysctl counters |
+| `vtcan.c` | The SocketCAN board: `sockcan_alloc`/`sockcan_register`/`sockcan_output`; Tx path with 32 virtqueue slots plus a 1,024-frame software queue; 64 Rx buffers of 80 bytes; control queue START/STOP with a 1 s timeout; bus-off handling; `hw.vtcan.N.*` sysctl counters and the `irq_prio` setting |
 
 Design points:
 
@@ -74,6 +78,11 @@ Design points:
 - **Interrupts:** legacy INTx is delivered as a pulse to a kernel thread
   (`kthread_add`). That thread completes Tx, refills Rx and calls
   `sockcan_output()`, in the way the Apache-2.0 `can-libcan` board does.
+- **Interrupt priority:** the pulse channel is created with
+  `_NTO_CHF_FIXED_PRIORITY`, so the interrupt thread keeps its own priority
+  (default 21, above the default application priority of 10) instead of
+  inheriting it from the pulse. `sysctl -w hw.vtcan.0.irq_prio=P` (1–254)
+  changes it at run time; see "Real-time behaviour" below.
 - **Robustness:** Rx buffers are always 80 bytes, so a backend that writes a
   full FD frame cannot overflow them. After a Tx `NOT_OK`, the driver re-reads
   the config status to catch bus-off. A control request that gets no answer
@@ -118,9 +127,12 @@ Everything below runs on QNX 8.0 (SDP 8.0, x86_64 guest built with
   (`<hw/socketcan.h>`).
 - The demo and metric logs show `uname -sr` = `QNX 8.0.0` and the driver's
   counters before and after each run
-  ([`env.txt`](results/20261206T140455Z/env.txt),
-  [`sysctl-before.txt`](results/20261206T140455Z/sysctl-before.txt),
-  [`sysctl-after.txt`](results/20261206T140455Z/sysctl-after.txt)).
+  ([`env.txt`](results/20261206T145010Z/env.txt),
+  [`sysctl-before.txt`](results/20261206T145010Z/sysctl-before.txt),
+  [`sysctl-after.txt`](results/20261206T145010Z/sysctl-after.txt)).
+- The real-time test uses QNX priority scheduling directly: `on -p` to start
+  the load and the pinger at chosen priorities, and the driver's `irq_prio`
+  sysctl to place its interrupt thread above, equal to or below the load.
 
 ## Build and run
 
@@ -213,6 +225,16 @@ a failed check, 2 if a guest or `can0` is not ready). A CI job runs this after
 building a new QNX image. A step-by-step tutorial is in
 [`docs/CODELAB.md`](docs/CODELAB.md).
 
+**7. Round trip under CPU load** (about 40 seconds)
+
+```bash
+scripts/rt-load.sh
+```
+
+Loads every QNX CPU with a busy loop at priority 10 and measures 2,000 round
+trips with the driver's interrupt thread above, equal to and below the load.
+Writes `results/<UTC time>-rtload/` (`rtload.log` and `summary.md`).
+
 **Test tool:** [`tools/vcantool`](tools/vcantool) builds for both QNX and
 Linux from one source file. It provides `send`, `dump`, `echo`, `ping` (RTT
 percentiles), `flood` (optionally paced) and `check` (sequence-numbered loss,
@@ -220,18 +242,22 @@ reorder, duplicate and corruption check).
 
 ## Results
 
-Run `20261206T140455Z`: driver `1703df7`, backend `vhost-device-can`
-`ff9c679` plus the two patches in `backend/patches` (local commit `45be8b0`), QEMU 11.1.4, host i7-13620H (16 threads) on WSL2 Linux 6.18. The
-raw logs and generated tables are in [`results/20261206T140455Z`](results/20261206T140455Z/summary.md).
+Run `20261206T145010Z`: driver `773ceab`, backend `vhost-device-can`
+`ff9c679` plus the two patches in `backend/patches` (local commit `45be8b0`),
+QEMU 11.1.4, host i7-13620H (16 threads) on WSL2 Linux 6.18, QNX guest with
+2 vCPUs. The raw logs and generated tables are in
+[`results/20261206T145010Z`](results/20261206T145010Z/summary.md). An earlier full run on driver
+`1703df7` ([`results/20261206T140455Z`](results/20261206T140455Z/summary.md))
+gave the same zero-loss results and p50 381–406 µs, p99 551–699 µs.
 
 **Round trip.** One side pings and the other echoes. 10,000 frames per row:
 
 | Pinger → echoer | Frame | Lost | p50 µs | p99 µs | p99.9 µs | max µs |
 |---|---|---|---|---|---|---|
-| Linux → QNX → Linux | classic 8 B | 0 | 380.7 | 575.2 | 964.6 | 1820.4 |
-| Linux → QNX → Linux | FD 64 B | 0 | 389.6 | 551.3 | 1001.5 | 1372.3 |
-| QNX → Linux → QNX | classic 8 B | 0 | 406.2 | 699.3 | 1187.0 | 1875.5 |
-| QNX → Linux → QNX | FD 64 B | 0 | 398.9 | 573.6 | 979.1 | 1877.2 |
+| Linux → QNX → Linux | classic 8 B | 0 | 406.5 | 779.9 | 1096.9 | 1398.4 |
+| Linux → QNX → Linux | FD 64 B | 0 | 426.3 | 942.5 | 1220.5 | 1637.3 |
+| QNX → Linux → QNX | classic 8 B | 0 | 384.3 | 594.0 | 1031.7 | 2058.0 |
+| QNX → Linux → QNX | FD 64 B | 0 | 389.5 | 697.6 | 1163.2 | 1434.6 |
 
 Each round trip crosses two guests, two vhost-user backends and the host vcan
 twice.
@@ -240,29 +266,63 @@ twice.
 
 | Stream | Sender | Received | Lost | Reordered | Dup | Corrupt | Receive rate |
 |---|---|---|---|---|---|---|---|
-| Linux → QNX, classic | paced at 20,000 fps | 1,000,000 | 0 | 0 | 0 | 0 | 20,302 fps |
-| Linux → QNX, FD 64 B | paced at 20,000 fps | 1,000,000 | 0 | 0 | 0 | 0 | 20,302 fps |
-| QNX → Linux, classic | unpaced, 14,128 fps | 1,000,000 | 0 | 0 | 0 | 0 | 13,918 fps |
-| QNX → Linux, FD 64 B | unpaced, 14,434 fps | 1,000,000 | 0 | 0 | 0 | 0 | 14,220 fps |
+| Linux → QNX, classic | paced at 20,000 fps | 1,000,000 | 0 | 0 | 0 | 0 | 19,569 fps |
+| Linux → QNX, FD 64 B | paced at 20,000 fps | 1,000,000 | 0 | 0 | 0 | 0 | 19,569 fps |
+| QNX → Linux, classic | unpaced, 13,528 fps | 1,000,000 | 0 | 0 | 0 | 0 | 13,826 fps |
+| QNX → Linux, FD 64 B | unpaced, 13,640 fps | 1,000,000 | 0 | 0 | 0 | 0 | 13,941 fps |
 
 For scale: a fully loaded 500 kbit/s classic CAN bus carries about 4,000
 frames/s.
 
-**Driver counters over the whole run** (`hw.vtcan.0`): `rx_ok` 2,079,338,
+**Driver counters over the whole run** (`hw.vtcan.0`): `rx_ok` 2,087,117,
 `tx_ok` 2,040,080, `rx_dropped` 0, `tx_queue_full` 0, `tx_not_ok` 0, `busoff` 0.
 That is 2,000,000 stream frames received, plus 40,080 round-trip frames each
-way, plus the 39,258 limit-run frames described below.
+way, plus the 47,037 limit-run frames described below.
 
 **Where it stops.** With no pacing, Linux's `virtio_can` completes a send as
-soon as the backend writes it to the host socket, so it can offer 235,914
-frames/s. In that 100,000-frame burst toward QNX, 39,258 frames reached the
-driver and 21,763 reached the application. The driver passed on every frame
-it received (`rx_dropped` 0). The other 60,742 never reached it: the backend
+soon as the backend writes it to the host socket, so it can offer 220,781
+frames/s. In that 100,000-frame burst toward QNX, 47,037 frames reached the
+driver and 22,743 reached the application. The driver passed on every frame
+it received (`rx_dropped` 0). The other 52,963 never reached it: the backend
 had no free Rx buffer to put them in (the driver keeps 64 posted) and they
-were lost on the host side. The gap between 39,258 and 21,763 is the
+were lost on the host side. The gap between 47,037 and 22,743 is the
 application's socket buffer overflowing. More Rx buffers would move the
 limit, not remove it: CAN has no flow control, so a real bus behaves the same
 way, and a receiver that falls behind loses frames.
+
+## Real-time behaviour: round trip under full CPU load
+
+An ECU is busy. The question is whether CAN traffic still gets through on time
+when every CPU is running application code. `scripts/rt-load.sh` starts one
+busy loop per QNX CPU at priority 10 (the default for applications), runs the
+pinger at priority 30, and sets the driver's interrupt thread priority with
+`sysctl hw.vtcan.0.irq_prio` before each case. Run
+[`20261206T145521Z-rtload`](results/20261206T145521Z-rtload/summary.md) (driver `773ceab`, 2 vCPUs):
+
+| Case | Interrupt thread | Load | Pings | Lost | p50 µs | p99 µs | max µs |
+|---|---|---|---|---|---|---|---|
+| idle | 21 | none | 2,000 | 0 | 458.8 | 665.9 | 1244.6 |
+| load, interrupt thread above it | 21 | 2 loops at 10 | 2,000 | 0 | 430.2 | 684.8 | 2214.5 |
+| load, interrupt thread equal | 10 | 2 loops at 10 | 2,000 | 0 | 3983.9 | 4995.3 | 8013.8 |
+| load, interrupt thread below | 9 | 2 loops at 10 | 20 | 20 | – | – | – |
+
+What it shows:
+
+- **Above the load (the default):** the round trip is the same as on an idle
+  system. QNX's priority scheduler runs the interrupt thread as soon as the
+  pulse arrives, whatever the application threads are doing.
+- **Equal:** the interrupt thread shares the CPUs round-robin with the load,
+  so each frame waits for a timeslice: p50 rises about ninefold, to about
+  4 ms.
+- **Below:** the interrupt thread never runs while the load does, and every
+  frame times out. After the load stops, the bus works again (the next run
+  of `scripts/ci-check.sh` passed).
+
+So the driver's latency is set by one number the system integrator controls,
+which is how a QNX system is meant to be configured. The guest runs under
+QEMU/KVM on a general-purpose host, so these figures show the scheduling
+behaviour inside the guest, not hard real-time guarantees for the whole
+system.
 
 ## Limits
 
@@ -270,7 +330,7 @@ way, and a receiver that falls behind loses frames.
   `EVENT_IDX`. DMA addresses are guest-physical, so there is no IOMMU or
   SMMU translation.
 - **Throughput:** with no flow control, Linux → QNX at 20,000 frames/s
-  (paced) and QNX → Linux unpaced (about 14,000 frames/s) were lossless over
+  (paced) and QNX → Linux unpaced (about 13,500 frames/s) were lossless over
   1M frames each on this host. Unpaced Linux → QNX loses frames (see "Where
   it stops"). 20,000 frames/s is five times a full 500 kbit/s bus, but it is
   not a stress-test ceiling.
@@ -280,6 +340,11 @@ way, and a receiver that falls behind loses frames.
 - **Backend:** `vhost-device-can` is still work in progress upstream. We run
   it with two local fixes ([`backend/patches`](backend/patches); see below).
   Its START/STOP commands do not change the host interface.
+- **Control queue:** START/STOP requests are polled for up to 1 s each. They
+  run only when `can0` goes up or down, never on the data path.
+- **Real time:** the host is a general-purpose OS (WSL2), so the under-load
+  numbers show priority behaviour inside the QNX guest, not end-to-end
+  real-time guarantees.
 - **Test setup:** both guests run on one host under QEMU/KVM, and the numbers
   come from one machine (WSL2). The QNX Hypervisor was not tested.
 
