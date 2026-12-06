@@ -3,120 +3,115 @@
  * Minimal virtio-pci "modern" transport and split virtqueue for io-sock.
  * Written from the VIRTIO 1.4 specification (v1.4-cs01): 2.7 "Split
  * Virtqueues", 3.1 "Device Initialization", 4.1 "Virtio Over PCI Bus".
- * Uses the FreeBSD newbus/PCI API that QNX io-sock exports.
+ * PCI access goes through qnxpci.c (QNX pci-server); MMIO is plain volatile
+ * access to BARs mapped with mmap_device_memory().
  */
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
 #include <sys/malloc.h>
 #include <sys/endian.h>
-#include <sys/bus.h>
-#include <sys/rman.h>
 #include <machine/bus.h>
-#include <machine/resource.h>
 #include <vm/vm.h>
 #include <vm/pmap.h>
-#include <dev/pci/pcireg.h>
-#include <dev/pci/pcivar.h>
 
 #include "vtpci.h"
 
 #define VTQ_ALIGN_USED  PAGE_SIZE
 
-static struct resource *
-vtpci_map_bar(struct vtpci *vp, int bar)
-{
-	if (bar < 0 || bar > PCIR_MAX_BAR_0)
-		return (NULL);
-	if (vp->bar[bar] != NULL)
-		return (vp->bar[bar]);
+/* PCI configuration space (PCI Local Bus 3.0, 6.7 capabilities list). */
+#define CFG_STATUS          0x06
+#define CFG_STATUS_CAPLIST  0x10
+#define CFG_CAP_PTR         0x34
+#define CAP_ID_VENDOR       0x09
 
-	vp->bar_rid[bar] = PCIR_BAR(bar);
-	vp->bar_type[bar] = SYS_RES_MEMORY;
-	vp->bar[bar] = bus_alloc_resource_any(vp->dev, SYS_RES_MEMORY,
-	    &vp->bar_rid[bar], RF_ACTIVE);
-	if (vp->bar[bar] == NULL) {
-		vp->bar_rid[bar] = PCIR_BAR(bar);
-		vp->bar_type[bar] = SYS_RES_IOPORT;
-		vp->bar[bar] = bus_alloc_resource_any(vp->dev, SYS_RES_IOPORT,
-		    &vp->bar_rid[bar], RF_ACTIVE);
-	}
-	return (vp->bar[bar]);
+static uint32_t
+cfg(struct vtpci *vp, unsigned off, unsigned width)
+{
+	uint32_t v = 0;
+
+	if (qpci_cfg_read(vp->pci, off, width, &v) != 0)
+		return (0);
+	return (v);
 }
 
 /* Walk the vendor-specific capabilities (spec 4.1.4) and map the first
  * usable structure of each type. */
 int
-vtpci_init(struct vtpci *vp, device_t dev)
+vtpci_init(struct vtpci *vp, struct qpci *pci, const char *name)
 {
 	struct vtpci_region *r;
-	int ptr, err;
+	unsigned ptr, guard = 0;
 
 	memset(vp, 0, sizeof(*vp));
-	vp->dev = dev;
+	vp->pci = pci;
 
-	err = pci_find_cap(dev, PCIY_VENDOR, &ptr);
-	while (err == 0) {
-		uint8_t  type = pci_read_config(dev, ptr + VPCI_CAP_CFG_TYPE, 1);
-		uint8_t  bar  = pci_read_config(dev, ptr + VPCI_CAP_BAR, 1);
-		uint32_t off  = pci_read_config(dev, ptr + VPCI_CAP_OFFSET, 4);
-		uint32_t len  = pci_read_config(dev, ptr + VPCI_CAP_LENGTH, 4);
+	if ((cfg(vp, CFG_STATUS, 2) & CFG_STATUS_CAPLIST) == 0)
+		ptr = 0;
+	else
+		ptr = cfg(vp, CFG_CAP_PTR, 1) & 0xfc;
+	while (ptr >= 0x40 && guard++ < 48) {
+		uint8_t  id   = cfg(vp, ptr, 1);
+		uint8_t  type = cfg(vp, ptr + VPCI_CAP_CFG_TYPE, 1);
+		uint8_t  bar  = cfg(vp, ptr + VPCI_CAP_BAR, 1);
+		uint32_t off  = cfg(vp, ptr + VPCI_CAP_OFFSET, 4);
+		uint32_t len  = cfg(vp, ptr + VPCI_CAP_LENGTH, 4);
 
-		switch (type) {
-		case VIRTIO_PCI_CAP_COMMON_CFG: r = &vp->common; break;
-		case VIRTIO_PCI_CAP_NOTIFY_CFG: r = &vp->notify; break;
-		case VIRTIO_PCI_CAP_ISR_CFG:    r = &vp->isr;    break;
-		case VIRTIO_PCI_CAP_DEVICE_CFG: r = &vp->devcfg; break;
-		default:                        r = NULL;        break;
-		}
-		if (r != NULL && r->res == NULL && bar <= PCIR_MAX_BAR_0) {
-			struct resource *res = vtpci_map_bar(vp, bar);
-			if (res != NULL && (rman_res_t)off + len <= rman_get_size(res)) {
-				r->res = res;
-				r->off = off;
-				r->len = len;
-				if (type == VIRTIO_PCI_CAP_NOTIFY_CFG)
-					vp->notify_mult = pci_read_config(dev,
-					    ptr + VPCI_NOTIFY_CAP_MULT, 4);
+		if (id == CAP_ID_VENDOR) {
+			switch (type) {
+			case VIRTIO_PCI_CAP_COMMON_CFG: r = &vp->common; break;
+			case VIRTIO_PCI_CAP_NOTIFY_CFG: r = &vp->notify; break;
+			case VIRTIO_PCI_CAP_ISR_CFG:    r = &vp->isr;    break;
+			case VIRTIO_PCI_CAP_DEVICE_CFG: r = &vp->devcfg; break;
+			default:                        r = NULL;        break;
+			}
+			/* Spec 4.1.4: ignore structures in BARs we cannot use; take
+			 * the first usable one of each type. */
+			if (r != NULL && r->base == NULL && bar < QPCI_MAX_BAR) {
+				volatile uint8_t *va = qpci_map_bar(pci, bar);
+				if (va != NULL && (uint64_t)off + len <= pci->bar[bar].len) {
+					r->base = va + off;
+					r->len = len;
+					if (type == VIRTIO_PCI_CAP_NOTIFY_CFG)
+						vp->notify_mult = cfg(vp, ptr + VPCI_NOTIFY_CAP_MULT, 4);
+				}
 			}
 		}
-		err = pci_find_next_cap(dev, PCIY_VENDOR, ptr, &ptr);
+		ptr = cfg(vp, ptr + 1, 1) & 0xfc;
 	}
 
-	if (vp->common.res == NULL || vp->notify.res == NULL ||
-	    vp->isr.res == NULL || vp->devcfg.res == NULL ||
+	if (vp->common.base == NULL || vp->notify.base == NULL ||
+	    vp->isr.base == NULL || vp->devcfg.base == NULL ||
 	    vp->common.len < 56 || vp->devcfg.len < 2) {
-		device_printf(dev, "missing virtio-pci modern capabilities "
-		    "(common %d notify %d isr %d device %d)\n",
-		    vp->common.res != NULL, vp->notify.res != NULL,
-		    vp->isr.res != NULL, vp->devcfg.res != NULL);
-		vtpci_fini(vp);
+		printf("%s: missing virtio-pci modern capabilities "
+		    "(common %d notify %d isr %d device %d)\n", name,
+		    vp->common.base != NULL, vp->notify.base != NULL,
+		    vp->isr.base != NULL, vp->devcfg.base != NULL);
 		return (ENXIO);
 	}
 	return (0);
 }
 
+/* BAR mappings belong to struct qpci and go away with qpci_close(). */
 void
 vtpci_fini(struct vtpci *vp)
 {
-	int i;
-
-	for (i = 0; i <= PCIR_MAX_BAR_0; i++) {
-		if (vp->bar[i] != NULL) {
-			bus_release_resource(vp->dev, vp->bar_type[i],
-			    vp->bar_rid[i], vp->bar[i]);
-			vp->bar[i] = NULL;
-		}
-	}
-	vp->common.res = vp->notify.res = vp->isr.res = vp->devcfg.res = NULL;
+	vp->common.base = vp->notify.base = vp->isr.base = vp->devcfg.base = NULL;
 }
 
-#define CR1(o)    bus_read_1(vp->common.res, vp->common.off + (o))
-#define CR2(o)    le16toh(bus_read_2(vp->common.res, vp->common.off + (o)))
-#define CR4(o)    le32toh(bus_read_4(vp->common.res, vp->common.off + (o)))
-#define CW1(o, v) bus_write_1(vp->common.res, vp->common.off + (o), (v))
-#define CW2(o, v) bus_write_2(vp->common.res, vp->common.off + (o), htole16(v))
-#define CW4(o, v) bus_write_4(vp->common.res, vp->common.off + (o), htole32(v))
+static inline uint8_t  rd1(volatile uint8_t *p) { return (*p); }
+static inline uint16_t rd2(volatile uint8_t *p) { return (le16toh(*(volatile uint16_t *)p)); }
+static inline uint32_t rd4(volatile uint8_t *p) { return (le32toh(*(volatile uint32_t *)p)); }
+static inline void wr1(volatile uint8_t *p, uint8_t v)  { *p = v; }
+static inline void wr2(volatile uint8_t *p, uint16_t v) { *(volatile uint16_t *)p = htole16(v); }
+static inline void wr4(volatile uint8_t *p, uint32_t v) { *(volatile uint32_t *)p = htole32(v); }
+
+#define CR1(o)    rd1(vp->common.base + (o))
+#define CR2(o)    rd2(vp->common.base + (o))
+#define CR4(o)    rd4(vp->common.base + (o))
+#define CW1(o, v) wr1(vp->common.base + (o), (v))
+#define CW2(o, v) wr2(vp->common.base + (o), (v))
+#define CW4(o, v) wr4(vp->common.base + (o), (v))
 
 uint8_t
 vtpci_get_status(struct vtpci *vp)
@@ -186,25 +181,22 @@ vtpci_set_config_vector(struct vtpci *vp, uint16_t vec)
 uint8_t
 vtpci_read_isr(struct vtpci *vp)
 {
-	return (bus_read_1(vp->isr.res, vp->isr.off));
+	return (rd1(vp->isr.base));
 }
 
 uint16_t
-vtpci_devcfg_read16(struct vtpci *vp, bus_size_t off)
+vtpci_devcfg_read16(struct vtpci *vp, uint32_t off)
 {
-	return (le16toh(bus_read_2(vp->devcfg.res, vp->devcfg.off + off)));
+	return (rd2(vp->devcfg.base + off));
 }
 
-/* Physical (bus) address of driver memory. io-sock exposes pci_translate_dma
- * for platforms with an IOMMU/SMMU; identity elsewhere. */
+/* Bus address of driver memory. No IOMMU/SMMU translation: the guest-physical
+ * address is the bus address on the platforms this driver targets (see
+ * README "Limits"). */
 bus_addr_t
-vtpci_dma_addr(struct vtpci *vp, void *va, size_t len)
+vtpci_dma_addr(void *va)
 {
-	bus_addr_t pa = (bus_addr_t)vtophys(va), out = pa;
-
-	if (pci_translate_dma(vp->dev, pa, len, &out) != 0)
-		out = pa;
-	return (out);
+	return ((bus_addr_t)vtophys(va));
 }
 
 /* Spec 4.1.5.1.3: select the queue, size it, give it memory, enable it. */
@@ -238,7 +230,7 @@ vtq_alloc(struct vtpci *vp, struct vtq *q, uint16_t index, uint16_t maxsize, uin
 	    ~(vm_paddr_t)0, PAGE_SIZE, 0);
 	if (q->mem == NULL)
 		return (ENOMEM);
-	q->pa = vtpci_dma_addr(vp, q->mem, q->memsize);
+	q->pa = vtpci_dma_addr(q->mem);
 
 	base = q->mem;
 	q->index       = index;
@@ -263,11 +255,11 @@ vtq_alloc(struct vtpci *vp, struct vtq *q, uint16_t index, uint16_t maxsize, uin
 		return (ENXIO);
 	}
 	noff = CR2(VPCI_COMMON_Q_NOFF);
-	q->notify_off = vp->notify.off + (bus_size_t)noff * vp->notify_mult;
-	if (q->notify_off + 2 > vp->notify.off + vp->notify.len) {
+	if ((uint64_t)noff * vp->notify_mult + 2 > vp->notify.len) {
 		vtq_free(q);
 		return (ENXIO);
 	}
+	q->notify = (volatile uint16_t *)(vp->notify.base + (size_t)noff * vp->notify_mult);
 	CW2(VPCI_COMMON_Q_ENABLE, 1);
 	return (0);
 }
@@ -305,7 +297,7 @@ vtq_kick(struct vtpci *vp, struct vtq *q)
 {
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 	if ((le16toh(*q->used_flags) & VRING_USED_F_NO_NOTIFY) == 0)
-		bus_write_2(vp->notify.res, q->notify_off, htole16(q->index));
+		*q->notify = htole16(q->index);
 }
 
 int

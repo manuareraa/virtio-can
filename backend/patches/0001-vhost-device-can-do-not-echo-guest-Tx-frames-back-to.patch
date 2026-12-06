@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: virtio-can <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 13:18:17 +0000
+Subject: [PATCH] vhost-device-can: do not echo guest Tx frames back to the
+ guest
+
+The Rx thread opened a second CAN_RAW socket on the interface. Local
+loopback delivers every frame sent on the Tx socket to that second
+socket, so each frame the guest transmitted came back on its Rx queue.
+Read from a dup of the Tx socket instead: a CAN_RAW socket does not
+receive its own frames unless CAN_RAW_RECV_OWN_MSGS is set, while other
+sockets on the bus still see them. Use a read timeout instead of
+O_NONBLOCK because the dup shares file status flags with the Tx socket.
+---
+ vhost-device-can/src/can.rs | 34 +++++++++++++++++++++++-----------
+ 1 file changed, 23 insertions(+), 11 deletions(-)
+
+diff --git a/vhost-device-can/src/can.rs b/vhost-device-can/src/can.rs
+index d845c39..58a750e 100644
+--- a/vhost-device-can/src/can.rs
++++ b/vhost-device-can/src/can.rs
+@@ -16,6 +16,7 @@ use vmm_sys_util::eventfd::{EventFd, EFD_NONBLOCK};
+ extern crate queues;
+ use queues::*;
+ extern crate socketcan;
++use std::os::fd::AsFd;
+ use socketcan::{
+     CanAnyFrame, CanDataFrame, CanFdFrame, CanFdSocket, EmbeddedFrame, ExtendedId, Frame, Id,
+     Socket, StandardId,
+@@ -223,22 +224,33 @@ impl CanController {
+ 
+         let can_name = &controller.read().unwrap().can_name.clone();
+         log::debug!("Start reading from {can_name} socket!");
+-        let socket = match CanFdSocket::open(can_name) {
+-            Ok(socket) => socket,
+-            Err(_) => {
+-                warn!("Error opening CAN socket");
++        // Read from the same socket that can_out() writes to (a dup of its fd).
++        // A CAN_RAW socket does not receive the frames it sent itself
++        // (CAN_RAW_RECV_OWN_MSGS defaults to off), but a second socket on the
++        // same interface does receive them through local loopback. Reading
++        // from a separate socket would therefore echo every frame the guest
++        // transmits back into the guest's Rx queue.
++        let socket = match controller.read().unwrap().can_socket.as_ref() {
++            Some(CanSocketKind::Fd(tx)) => match tx.as_fd().try_clone_to_owned() {
++                Ok(fd) => CanFdSocket::from(fd),
++                Err(_) => {
++                    warn!("Error duplicating CAN socket");
++                    return Err(Error::SocketOpen);
++                }
++            },
++            _ => {
++                warn!("CAN socket is not open");
+                 return Err(Error::SocketOpen);
+             }
+         };
+ 
+-        // Set non-blocking otherwise the device will not restart immediately
+-        // when the VM closes, and a new canfd message needs to be received for
+-        // restart to happen.
+-        // This caused by the fact that the thread is stacked in read function
+-        // and does not go to the next loop to check the status condition.
++        // Use a read timeout rather than O_NONBLOCK: the duplicated fd shares
++        // the file status flags with the Tx socket, which must stay blocking.
++        // The timeout lets the loop notice a status change (VM shutdown) even
++        // when no frame arrives.
+         socket
+-            .set_nonblocking(true)
+-            .expect("Cannot set nonblocking");
++            .set_read_timeout(std::time::Duration::from_millis(100))
++            .expect("Cannot set read timeout");
+ 
+         // Receive CAN messages
+         loop {
+-- 
+2.43.0
+

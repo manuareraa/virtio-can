@@ -12,8 +12,13 @@
  *         (header + sdu) then device-writable virtio_can_tx_in (result).
  *   Rxq:  every descriptor is a device-writable 80-byte buffer (header + 64).
  *   Ctrlq: one request at a time, polled (START/STOP are rare).
- * Interrupts: MSI-X vector 0 = configuration change (bus-off), vector 1 =
- * Txq + Rxq. Falls back to legacy INTx with the ISR status register.
+ * PCI: the function is found and owned through the QNX pci-server API
+ *   (qnxpci.c), because io-sock's mods-pci only enumerates network-class
+ *   functions and VIRTIO CAN is class 0x07/0x80. The module is therefore a
+ *   pseudo-device (DECLARE_MODULE), like the Apache-2.0 can-dummy board.
+ * Interrupts: legacy INTx delivered as a pulse (InterruptAttachEvent) to a
+ *   kthread that reads the ISR status register (read clears it), services
+ *   the queues and unmasks the line.
  */
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -21,24 +26,20 @@
 #include <sys/malloc.h>
 #include <sys/module.h>
 #include <sys/endian.h>
-#include <sys/bus.h>
-#include <sys/rman.h>
 #include <sys/mbuf.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
 #include <sys/sysctl.h>
+#include <sys/kthread.h>
+#include <sys/proc.h>
 #include <machine/bus.h>
-#include <machine/resource.h>
 #include <net/if.h>
 #include <net/if_var.h>
 #include <net/if_clone.h>
-#include <dev/pci/pcireg.h>
-#include <dev/pci/pcivar.h>
 #include <qnx/qnx_modload.h>
 #include <hw/libsockcan.h>
+#include <pthread.h>
 
-#include "device_if.h"
-#include "bus_if.h"
 #include "vtpci.h"
 
 #define VTCAN_QSIZE_MAX     256     /* descriptors per queue we will use */
@@ -47,6 +48,8 @@
 #define VTCAN_TX_IN_OFF     80
 #define VTCAN_RX_BUF_SZ     ((uint32_t)sizeof(struct virtio_can_frame))   /* 80 */
 #define VTCAN_CTRL_TIMEOUT_US 1000000
+#define VTCAN_MAX_DEVS      8
+#define VTCAN_INTR_PRIO     21      /* pulse priority, io-sock default */
 
 static int vtcan_debug = 0;
 static int s_drvr_ver = IOSOCK_VERSION_CUR;
@@ -65,7 +68,13 @@ struct vtcan_ifc {
 };
 
 struct vtcan_softc {
-	device_t            dev;
+	char                name[16];   /* "vtcan0" */
+	int                 unit;
+	struct qpci         pci;
+	struct qpci_intr    intr;
+	pthread_t           itid;       /* interrupt kthread, 0 if none */
+	struct sysctl_ctx_list sctx;
+	bool                sctx_init;
 	struct vtpci        vp;
 	struct vtq          txq, rxq, ctlq;
 	struct mtx          mtx;        /* queues, slots, state */
@@ -94,16 +103,14 @@ struct vtcan_softc {
 	bool                started;
 	bool                has_fd, has_rtr, has_late_ack;
 
-	bool                msix;
-	int                 nirq;
-	struct resource    *irq[2];
-	int                 irq_rid[2];
-	void               *ih[2];
-
-	/* statistics (sysctl dev.vtcan.N.*) */
+	/* statistics (sysctl hw.vtcan.N.*) */
 	uint64_t            st_tx_ok, st_tx_nok, st_tx_qfull, st_tx_inval;
 	uint64_t            st_rx_ok, st_rx_drop, st_busoff, st_irq;
 };
+
+#define VTLOG(sc, fmt, ...) printf("%s: " fmt, (sc)->name, ##__VA_ARGS__)
+
+static struct vtcan_softc *vtcan_devs[VTCAN_MAX_DEVS];
 
 static void vtcan_txeof_locked(struct vtcan_softc *);
 static void vtcan_drain_swq_locked(struct vtcan_softc *);
@@ -289,7 +296,7 @@ vtcan_tx_slot_locked(struct vtcan_softc *sc, struct mbuf *m)
 	sc->txq.desc[2 * slot].len = htole32(len);
 	vtq_push(&sc->txq, (uint16_t)(2 * slot));
 	if (vtcan_debug >= 2)
-		device_printf(sc->dev, "tx slot %u id 0x%x len %u\n", slot,
+		VTLOG(sc, "tx slot %u id 0x%x len %u\n", slot,
 		    le32toh(f->hdr.can_id), le16toh(f->hdr.length));
 	return (0);
 }
@@ -367,7 +374,7 @@ vtcan_check_status_locked(struct vtcan_softc *sc, struct mbufq *errq)
 	sc->st_busoff++;
 	sc->ifp->if_drv_flags &= ~IFF_DRV_RUNNING;
 	mbufq_drain(&sc->swq);
-	device_printf(sc->dev, "bus-off: controller stopped; "
+	VTLOG(sc, "bus-off: controller stopped; "
 	    "\"ifconfig %s down up\" restarts it\n", sc->ifp->if_xname);
 	if ((m = vtcan_busoff_frame(sc)) != NULL)
 		mbufq_enqueue(errq, m);
@@ -384,7 +391,7 @@ vtcan_txeof_locked(struct vtcan_softc *sc)
 		uint8_t res;
 
 		if ((id & 1) || slot >= sc->ntx || !sc->slot_busy[slot]) {
-			device_printf(sc->dev, "bogus Txq used id %u\n", id);
+			VTLOG(sc, "bogus Txq used id %u\n", id);
 			continue;
 		}
 		res = *(volatile uint8_t *)(sc->tx_area + (size_t)slot * VTCAN_TX_SLOT_SZ + VTCAN_TX_IN_OFF);
@@ -414,7 +421,7 @@ vtcan_rxeof(struct vtcan_softc *sc, struct mbufq *out)
 
 	while (vtq_pop_used(&sc->rxq, &id, &len)) {
 		if (id >= sc->nrx) {
-			device_printf(sc->dev, "bogus Rxq used id %u\n", id);
+			VTLOG(sc, "bogus Rxq used id %u\n", id);
 			continue;
 		}
 		if (sc->started) {
@@ -461,32 +468,33 @@ vtcan_queue_work(struct vtcan_softc *sc, bool config)
 }
 
 static void
-vtcan_intr_vq(void *arg)
+vtcan_intr_intx(struct vtcan_softc *sc)
 {
-	struct vtcan_softc *sc = arg;
-
-	if (sc->ifp != NULL)
-		vtcan_queue_work(sc, false);
-}
-
-static void
-vtcan_intr_config(void *arg)
-{
-	struct vtcan_softc *sc = arg;
-
-	if (sc->ifp != NULL)
-		vtcan_queue_work(sc, true);
-}
-
-static void
-vtcan_intr_intx(void *arg)
-{
-	struct vtcan_softc *sc = arg;
 	uint8_t isr = vtpci_read_isr(&sc->vp);   /* read clears it */
 
 	if (isr == 0 || sc->ifp == NULL)
-		return;
+		return;                 /* shared line, not ours */
 	vtcan_queue_work(sc, (isr & VPCI_ISR_CONFIG) != 0);
+}
+
+/* Interrupt service thread. A kthread (not a bare pthread) so that it may
+ * call into the stack (sockcan_output), as the Apache-2.0 can-libcan board
+ * does from its reader threads. */
+static void
+vtcan_intr_thread(void *arg)
+{
+	struct vtcan_softc *sc = arg;
+	int r, e;
+
+	if ((e = qpci_thread_io()) != 0 && vtcan_debug >= 1)
+		VTLOG(sc, "ThreadCtl(_NTO_TCTL_IO) failed (%d)\n", e);
+	while ((r = qpci_intr_wait(&sc->intr)) == 1) {
+		vtcan_intr_intx(sc);
+		qpci_intr_unmask(&sc->intr);
+	}
+	if (r < 0)
+		VTLOG(sc, "interrupt wait failed, thread exiting\n");
+	kthread_exit();
 }
 
 /* ------------------------------------------------------------------ */
@@ -521,14 +529,14 @@ vtcan_ctrl(struct vtcan_softc *sc, uint16_t msg)
 		/* The chain is still owned by the device: never reuse it. */
 		sc->ctl_broken = true;
 		mtx_unlock(&sc->ctl_mtx);
-		device_printf(sc->dev, "control request 0x%04x timed out\n", msg);
+		VTLOG(sc, "control request 0x%04x timed out\n", msg);
 		return (ETIMEDOUT);
 	}
 	res = *(volatile uint8_t *)&sc->ctl_in->result;
 	err = (res == VIRTIO_CAN_RESULT_OK) ? 0 : EIO;
 	mtx_unlock(&sc->ctl_mtx);
 	if (vtcan_debug >= 1)
-		device_printf(sc->dev, "control 0x%04x -> %u\n", msg, res);
+		VTLOG(sc, "control 0x%04x -> %u\n", msg, res);
 	return (err);
 }
 
@@ -618,78 +626,40 @@ vtcan_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
 }
 
 /* ------------------------------------------------------------------ */
-/* newbus                                                              */
+/* Attach / detach                                                     */
 /* ------------------------------------------------------------------ */
 
-static int
-vtcan_probe(device_t dev)
-{
-	uint16_t d;
+static void vtcan_detach(struct vtcan_softc *sc);
 
-	if (pci_get_vendor(dev) != VIRTIO_PCI_VENDOR_ID)
-		return (ENXIO);
-	d = pci_get_device(dev);
-	if (d != VIRTIO_PCI_MODERN_BASE + VIRTIO_ID_CAN &&
-	    !(d >= 0x1000 && d <= 0x103f && pci_get_subdevice(dev) == VIRTIO_ID_CAN))
-		return (ENXIO);
-	device_set_desc(dev, "VIRTIO CAN (virtio-pci modern)");
-	return (BUS_PROBE_DEFAULT);
-}
-
-static int vtcan_detach(device_t dev);
-
+/* INTx only: tell the device not to use MSI-X vectors (spec 4.1.5.1.2). */
 static int
 vtcan_setup_irq(struct vtcan_softc *sc)
 {
-	device_t dev = sc->dev;
-	int cnt = 2, err, i;
-
-	if (pci_msix_count(dev) >= 2 && pci_alloc_msix(dev, &cnt) == 0) {
-		if (cnt == 2) {
-			sc->msix = true;
-		} else {
-			pci_release_msi(dev);
-		}
+	if (sc->pci.irq < 0) {
+		VTLOG(sc, "no INTx interrupt assigned\n");
+		return (ENXIO);
 	}
-	if (sc->msix) {
-		sc->nirq = 2;
-		for (i = 0; i < 2; i++) {
-			sc->irq_rid[i] = i + 1;
-			sc->irq[i] = bus_alloc_resource_any(dev, SYS_RES_IRQ,
-			    &sc->irq_rid[i], RF_ACTIVE);
-			if (sc->irq[i] == NULL)
-				return (ENXIO);
-		}
-		if (vtpci_set_config_vector(&sc->vp, 0) != 0)
-			return (ENXIO);
-	} else {
-		sc->nirq = 1;
-		sc->irq_rid[0] = 0;
-		sc->irq[0] = bus_alloc_resource_any(dev, SYS_RES_IRQ,
-		    &sc->irq_rid[0], RF_ACTIVE | RF_SHAREABLE);
-		if (sc->irq[0] == NULL)
-			return (ENXIO);
-	}
-	(void)err;
+	(void)vtpci_set_config_vector(&sc->vp, VIRTIO_MSI_NO_VECTOR);
 	return (0);
 }
 
 static int
 vtcan_hook_irq(struct vtcan_softc *sc)
 {
+	struct thread *td;
 	int err;
 
-	if (sc->msix) {
-		err = bus_setup_intr(sc->dev, sc->irq[0], INTR_TYPE_NET | INTR_MPSAFE,
-		    NULL, vtcan_intr_config, sc, &sc->ih[0]);
-		if (err == 0)
-			err = bus_setup_intr(sc->dev, sc->irq[1], INTR_TYPE_NET | INTR_MPSAFE,
-			    NULL, vtcan_intr_vq, sc, &sc->ih[1]);
-	} else {
-		err = bus_setup_intr(sc->dev, sc->irq[0], INTR_TYPE_NET | INTR_MPSAFE,
-		    NULL, vtcan_intr_intx, sc, &sc->ih[0]);
+	err = qpci_intr_attach(&sc->pci, VTCAN_INTR_PRIO, &sc->intr);
+	if (err != 0)
+		return (err);
+	if (kthread_add(vtcan_intr_thread, sc, &proc0, &td, KTHREAD_JOIN, 0,
+	    "%s_intr", sc->name) != 0) {
+		err = errno != 0 ? errno : ENOMEM;
+		qpci_intr_detach(&sc->intr);
+		return (err);
 	}
-	return (err);
+	sc->itid = (pthread_t)td->td_pt_tid;
+	return (0);
 }
 
 static int
@@ -707,7 +677,7 @@ vtcan_setup_dma(struct vtcan_softc *sc)
 	    ~(vm_paddr_t)0, PAGE_SIZE, 0);
 	if (sc->dma == NULL)
 		return (ENOMEM);
-	sc->dma_pa = vtpci_dma_addr(&sc->vp, sc->dma, sc->dmasize);
+	sc->dma_pa = vtpci_dma_addr(sc->dma);
 
 	off = 0;
 	sc->tx_area = sc->dma + off;  sc->tx_pa = sc->dma_pa + off;  off += tx_sz;
@@ -759,8 +729,19 @@ vtcan_setup_dma(struct vtcan_softc *sc)
 static void
 vtcan_add_sysctls(struct vtcan_softc *sc)
 {
-	struct sysctl_ctx_list *ctx = device_get_sysctl_ctx(sc->dev);
-	struct sysctl_oid_list *kids = SYSCTL_CHILDREN(device_get_sysctl_tree(sc->dev));
+	struct sysctl_ctx_list *ctx = &sc->sctx;
+	struct sysctl_oid_list *kids;
+	struct sysctl_oid *node;
+	char unit[8];
+
+	snprintf(unit, sizeof(unit), "%d", sc->unit);
+	sysctl_ctx_init(ctx);
+	sc->sctx_init = true;
+	node = SYSCTL_ADD_NODE(ctx, SYSCTL_STATIC_CHILDREN(_hw_vtcan), OID_AUTO, unit,
+	    CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, "VIRTIO CAN device");
+	if (node == NULL)
+		return;
+	kids = SYSCTL_CHILDREN(node);
 
 	SYSCTL_ADD_U64(ctx, kids, OID_AUTO, "features", CTLFLAG_RD,
 	    &sc->vp.features, 0, "negotiated virtio feature bits");
@@ -774,25 +755,38 @@ vtcan_add_sysctls(struct vtcan_softc *sc)
 	SYSCTL_ADD_U64(ctx, kids, OID_AUTO, "interrupts", CTLFLAG_RD, &sc->st_irq, 0, "interrupts handled");
 	SYSCTL_ADD_U16(ctx, kids, OID_AUTO, "tx_slots", CTLFLAG_RD, &sc->ntx, 0, "TX slots in Txq");
 	SYSCTL_ADD_U16(ctx, kids, OID_AUTO, "rx_buffers", CTLFLAG_RD, &sc->nrx, 0, "RX buffers in Rxq");
-	SYSCTL_ADD_BOOL(ctx, kids, OID_AUTO, "msix", CTLFLAG_RD, &sc->msix, 0, "using MSI-X");
+	SYSCTL_ADD_INT(ctx, kids, OID_AUTO, "irq", CTLFLAG_RD, &sc->pci.irq, 0, "INTx vector");
 }
 
+/* Attach the idx'th VIRTIO CAN PCI function. ENODEV = no such function. */
 static int
-vtcan_attach(device_t dev)
+vtcan_attach(int idx, struct vtcan_softc **out)
 {
-	struct vtcan_softc *sc = device_get_softc(dev);
+	struct vtcan_softc *sc;
 	struct ifc_data ifd;
 	uint64_t want, df;
 	uint16_t vq_vec;
+	char loc[32];
 	int err;
 
-	sc->dev = dev;
-	mtx_init(&sc->mtx, device_get_nameunit(dev), "vtcan", MTX_DEF);
+	*out = NULL;
+	sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_ZERO);
+	sc->unit = idx;
+	snprintf(sc->name, sizeof(sc->name), "vtcan%d", idx);
+	err = qpci_open((unsigned)idx, VIRTIO_PCI_VENDOR_ID,
+	    VIRTIO_PCI_MODERN_BASE + VIRTIO_ID_CAN, &sc->pci);
+	if (err != 0) {
+		if (err != ENODEV)
+			VTLOG(sc, "pci_device_attach failed (%d)\n", err);
+		free(sc, M_DEVBUF);
+		return (err);
+	}
+	qpci_location(&sc->pci, loc, sizeof(loc));
+	mtx_init(&sc->mtx, sc->name, "vtcan", MTX_DEF);
 	mtx_init(&sc->ctl_mtx, "vtcan ctrl", NULL, MTX_DEF);
 	mbufq_init(&sc->swq, VTCAN_SWQ_MAX);
-	pci_enable_busmaster(dev);
 
-	err = vtpci_init(&sc->vp, dev);
+	err = vtpci_init(&sc->vp, &sc->pci, sc->name);
 	if (err != 0)
 		goto fail;
 
@@ -804,7 +798,7 @@ vtcan_attach(device_t dev)
 	df = vtpci_device_features(&sc->vp);
 	if (!(df & (1ULL << VIRTIO_F_VERSION_1)) ||
 	    !(df & ((1ULL << VIRTIO_CAN_F_CAN_CLASSIC) | (1ULL << VIRTIO_CAN_F_CAN_FD)))) {
-		device_printf(dev, "device features 0x%jx lack VERSION_1 or CAN_CLASSIC/CAN_FD\n",
+		VTLOG(sc, "device features 0x%jx lack VERSION_1 or CAN_CLASSIC/CAN_FD\n",
 		    (uintmax_t)df);
 		err = ENXIO;
 		goto fail;
@@ -815,7 +809,7 @@ vtcan_attach(device_t dev)
 		want |= 1ULL << VIRTIO_CAN_F_RTR_FRAMES;   /* RTR requires CLASSIC */
 	err = vtpci_negotiate(&sc->vp, want);
 	if (err != 0) {
-		device_printf(dev, "device refused FEATURES_OK\n");
+		VTLOG(sc, "device refused FEATURES_OK\n");
 		goto fail;
 	}
 	sc->has_fd       = (sc->vp.features & (1ULL << VIRTIO_CAN_F_CAN_FD)) != 0;
@@ -823,22 +817,22 @@ vtcan_attach(device_t dev)
 	sc->has_late_ack = (sc->vp.features & (1ULL << VIRTIO_CAN_F_LATE_TX_ACK)) != 0;
 
 	if (vtpci_num_queues(&sc->vp) < VIRTIO_CAN_NUM_QUEUES) {
-		device_printf(dev, "device has %u queues, need 3\n", vtpci_num_queues(&sc->vp));
+		VTLOG(sc, "device has %u queues, need 3\n", vtpci_num_queues(&sc->vp));
 		err = ENXIO;
 		goto fail;
 	}
 
 	err = vtcan_setup_irq(sc);
 	if (err != 0) {
-		device_printf(dev, "interrupt setup failed\n");
+		VTLOG(sc, "interrupt setup failed\n");
 		goto fail;
 	}
-	vq_vec = sc->msix ? 1 : VIRTIO_MSI_NO_VECTOR;
+	vq_vec = VIRTIO_MSI_NO_VECTOR;
 	if ((err = vtq_alloc(&sc->vp, &sc->txq, VIRTIO_CAN_QUEUE_TX, VTCAN_QSIZE_MAX, vq_vec)) != 0 ||
 	    (err = vtq_alloc(&sc->vp, &sc->rxq, VIRTIO_CAN_QUEUE_RX, VTCAN_QSIZE_MAX, vq_vec)) != 0 ||
 	    (err = vtq_alloc(&sc->vp, &sc->ctlq, VIRTIO_CAN_QUEUE_CTRL, VTCAN_QSIZE_MAX,
 	        VIRTIO_MSI_NO_VECTOR)) != 0) {
-		device_printf(dev, "virtqueue setup failed (%d)\n", err);
+		VTLOG(sc, "virtqueue setup failed (%d)\n", err);
 		goto fail;
 	}
 	if (sc->txq.size < 2 || sc->ctlq.size < 2) {
@@ -850,7 +844,7 @@ vtcan_attach(device_t dev)
 		goto fail;
 
 	ifd.flags  = 0;
-	ifd.unit   = device_get_unit(dev);
+	ifd.unit   = idx;
 	ifd.params = NULL;
 	sc->ifc = (struct vtcan_ifc *)sockcan_alloc("can", &ifd, sizeof(struct vtcan_ifc));
 	if (sc->ifc == NULL) {
@@ -867,7 +861,7 @@ vtcan_attach(device_t dev)
 
 	err = vtcan_hook_irq(sc);
 	if (err != 0) {
-		device_printf(dev, "bus_setup_intr failed (%d)\n", err);
+		VTLOG(sc, "interrupt hookup failed (%d)\n", err);
 		goto fail;
 	}
 	vtpci_add_status(&sc->vp, VIRTIO_STATUS_DRIVER_OK);
@@ -875,40 +869,38 @@ vtcan_attach(device_t dev)
 	sockcan_register(&sc->ifc->sc);
 	vtcan_add_sysctls(sc);
 
-	device_printf(dev, "%s: features 0x%jx (classic %d fd %d rtr %d late_tx_ack %d), "
-	    "txq %u rxq %u ctrlq %u, %s\n", sc->ifp->if_xname, (uintmax_t)sc->vp.features,
+	VTLOG(sc, "<VIRTIO CAN> at %s -> %s: features 0x%jx (classic %d fd %d rtr %d "
+	    "late_tx_ack %d), txq %u rxq %u ctrlq %u, INTx irq %d\n", loc,
+	    sc->ifp->if_xname, (uintmax_t)sc->vp.features,
 	    (int)((sc->vp.features >> VIRTIO_CAN_F_CAN_CLASSIC) & 1), sc->has_fd, sc->has_rtr,
-	    sc->has_late_ack, sc->txq.size, sc->rxq.size, sc->ctlq.size,
-	    sc->msix ? "MSI-X" : "INTx");
+	    sc->has_late_ack, sc->txq.size, sc->rxq.size, sc->ctlq.size, sc->pci.irq);
+	*out = sc;
 	return (0);
 
 fail:
-	if (sc->vp.common.res != NULL)
+	if (sc->vp.common.base != NULL)
 		vtpci_add_status(&sc->vp, VIRTIO_STATUS_FAILED);
-	vtcan_detach(dev);
+	vtcan_detach(sc);
 	return (err);
 }
 
-static int
-vtcan_detach(device_t dev)
+/* Undo vtcan_attach, also from a partly completed attach; frees sc. */
+static void
+vtcan_detach(struct vtcan_softc *sc)
 {
-	struct vtcan_softc *sc = device_get_softc(dev);
-	int i;
-
+	if (sc->sctx_init)
+		sysctl_ctx_free(&sc->sctx);
+	sc->sctx_init = false;
 	if (sc->ifp != NULL && (sc->ifp->if_drv_flags & IFF_DRV_RUNNING))
 		vtcan_stop(sc);
-	if (sc->vp.common.res != NULL)
+	if (sc->vp.common.base != NULL)
 		vtpci_reset(&sc->vp);         /* device stops using our memory */
-	for (i = 0; i < 2; i++) {
-		if (sc->ih[i] != NULL)
-			bus_teardown_intr(dev, sc->irq[i], sc->ih[i]);
-		if (sc->irq[i] != NULL)
-			bus_release_resource(dev, SYS_RES_IRQ, sc->irq_rid[i], sc->irq[i]);
-		sc->ih[i] = NULL;
-		sc->irq[i] = NULL;
+	if (sc->itid != 0) {
+		qpci_intr_stop(&sc->intr);
+		pthread_join(sc->itid, NULL);
+		sc->itid = 0;
 	}
-	if (sc->msix)
-		pci_release_msi(dev);
+	qpci_intr_detach(&sc->intr);
 	if (sc->ifc != NULL) {
 		struct ifnet *ifp = sc->ifp;
 		if (ifp != NULL && ifp->if_index != 0)
@@ -930,28 +922,66 @@ vtcan_detach(device_t dev)
 	sc->free_slot = NULL;
 	sc->slot_busy = NULL;
 	vtpci_fini(&sc->vp);
+	qpci_close(&sc->pci);
 	if (mtx_initialized(&sc->mtx))
 		mtx_destroy(&sc->mtx);
 	if (mtx_initialized(&sc->ctl_mtx))
 		mtx_destroy(&sc->ctl_mtx);
+	free(sc, M_DEVBUF);
+}
+
+/* ------------------------------------------------------------------ */
+/* Module glue                                                         */
+/* ------------------------------------------------------------------ */
+
+static int
+vtcan_load(void)
+{
+	int i, n = 0, err;
+
+	for (i = 0; i < VTCAN_MAX_DEVS; i++) {
+		err = vtcan_attach(i, &vtcan_devs[i]);
+		if (err == ENODEV)
+			break;
+		if (err == 0)
+			n++;
+	}
+	if (n == 0)
+		printf("vtcan: no VIRTIO CAN PCI function (%04x:%04x) found\n",
+		    VIRTIO_PCI_VENDOR_ID, VIRTIO_PCI_MODERN_BASE + VIRTIO_ID_CAN);
 	return (0);
 }
 
-static device_method_t vtcan_methods[] = {
-	DEVMETHOD(device_probe,  vtcan_probe),
-	DEVMETHOD(device_attach, vtcan_attach),
-	DEVMETHOD(device_detach, vtcan_detach),
-	DEVMETHOD_END
-};
+static void
+vtcan_unload(void *arg __unused)
+{
+	int i;
 
-static driver_t vtcan_driver = {
-	"vtcan",
-	vtcan_methods,
-	sizeof(struct vtcan_softc),
-};
+	for (i = 0; i < VTCAN_MAX_DEVS; i++) {
+		if (vtcan_devs[i] != NULL)
+			vtcan_detach(vtcan_devs[i]);
+		vtcan_devs[i] = NULL;
+	}
+}
 
-DRIVER_MODULE(vtcan, pci, vtcan_driver, NULL, NULL);
+static int
+vtcan_modevent(module_t mod __unused, int what, void *arg __unused)
+{
+	switch (what) {
+	case MOD_LOAD:
+		return (vtcan_load());
+	case MOD_UNLOAD:
+		return (0);             /* devices go in vtcan_unload (SYSUNINIT) */
+	default:
+		return (EOPNOTSUPP);
+	}
+}
+
+static moduledata_t vtcan_moduledata = { "vtcan", vtcan_modevent, NULL };
+
+DECLARE_MODULE(vtcan, vtcan_moduledata, SI_SUB_PSEUDO, SI_ORDER_ANY);
 MODULE_DEPEND(vtcan, can, 1, 1, 1);
 MODULE_VERSION(vtcan, 1);
+SYSUNINIT(vtcan_unload, SI_SUB_DRIVERS, SI_ORDER_ANY, vtcan_unload, NULL);
 
 struct _iosock_module_version iosock_module_version = IOSOCK_MODULE_VER_SYM_INIT;

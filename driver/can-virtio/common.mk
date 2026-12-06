@@ -14,11 +14,15 @@ endef
 SOCKETCAN_DIR ?= $(PROJECT_ROOT)/../../third_party/socketcan
 EXTRA_INCVPATH += $(SOCKETCAN_DIR)/lib/can/public
 
+# pci-server client library (qnxpci.c)
+LIBS += pci
+
 INTERFACE_PREFIX="can"
 
 define DRIVER_SPECIFIC_OPTIONS
 
-Each VIRTIO CAN PCI function becomes one interface (can0, can1, ...).
+Each VIRTIO CAN PCI function (1af4:1064, found via pci-server) becomes one
+interface (can0, can1, ...).
 Loaded with: io-sock -m mods-can.so -d can-virtio
 Sysctl: hw.vtcan.debug (0 = quiet, 1 = state changes, 2 = every frame)
 
