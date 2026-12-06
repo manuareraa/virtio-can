@@ -1,0 +1,4 @@
+check: waiting for 100000 frames with id 0x200 (SO_RCVBUF 1048576)
+check: expected 100000 received 21763 lost 78237 reordered 0 duplicates 0 corrupt 0 other_ids 0
+check: 0.513 s first-to-last = 42428 frames/s
+driver: rx_ok delta 39258
