@@ -27,7 +27,7 @@ MODS=$SOCKETCAN_DIR/lib/can/nto/x86_64/dll/mods-can.so
 TOOL=$REPO/tools/vcantool/vcantool.qnx-x86_64
 [ -f "$MODS" ] || run make -C "$SOCKETCAN_DIR/lib/can"
 run make -C "$REPO/driver/can-virtio" SOCKETCAN_DIR="$SOCKETCAN_DIR"
-[ -f "$TOOL" ] || run make -C "$REPO/tools/vcantool" SOCKETCAN_DIR="$SOCKETCAN_DIR" qnx
+run make -C "$REPO/tools/vcantool" SOCKETCAN_DIR="$SOCKETCAN_DIR" qnx   # rebuilds only if vcantool.c changed
 for f in "$DRV" "$MODS" "$TOOL"; do
 	[ -f "$f" ] || { log "ERROR: missing $f"; exit 1; }
 	log "input: $f ($(stat -c %s "$f") bytes, sha256 $(sha256sum "$f" | cut -c1-16))"

@@ -50,7 +50,8 @@ if ! ip link show "$BUS" >/dev/null 2>&1; then
 fi
 log "host bus: $(ip -br link show "$BUS")"
 log "vhost-device-can: $VHU"
-"$VHU" -s "$RUN/qnx.sock" -d "$BUS" -c 1 >> "$RUN/vhu-qnx.log" 2>&1 &
+# own session: a signal to the caller's process group (e.g. timeout) must not kill the backend
+setsid "$VHU" -s "$RUN/qnx.sock" -d "$BUS" -c 1 >> "$RUN/vhu-qnx.log" 2>&1 &
 echo $! > "$RUN/vhu-qnx.pid"
 for i in $(seq 50); do [ -S "$RUN/qnx.sock0" ] && break; sleep 0.1; done
 [ -S "$RUN/qnx.sock0" ] || { log "ERROR: vhost-user socket not created"; exit 1; }

@@ -231,12 +231,19 @@ static int cmd_check(int s)
 	long got = 0, reorder = 0, dup = 0, corrupt = 0, other = 0;
 	uint64_t next_max = 0, t_first = 0, t_last = 0;
 	uint8_t *seen = calloc((size_t)g_count, 1);
-	int rcvbuf = 16 * 1024 * 1024;
+	int rcvbuf;
+	socklen_t optlen = sizeof(rcvbuf);
 
-	/* Big receive buffer so a slow reader does not count as bus loss. */
-	(void)setsockopt(s, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+	/* Big receive buffer so a slow reader does not count as bus loss. The
+	 * stack caps it (QNX: kern.ipc.maxsockbuf), so step down until accepted. */
+	for (rcvbuf = 16 * 1024 * 1024; rcvbuf >= 64 * 1024; rcvbuf /= 2)
+		if (setsockopt(s, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) == 0)
+			break;
+	if (getsockopt(s, SOL_SOCKET, SO_RCVBUF, &rcvbuf, &optlen) != 0)
+		rcvbuf = -1;
 
-	fprintf(stderr, "check: waiting for %ld frames with id 0x%" PRIx32 "\n", g_count, g_id);
+	fprintf(stderr, "check: waiting for %ld frames with id 0x%" PRIx32 " (SO_RCVBUF %d)\n",
+	    g_count, g_id, rcvbuf);
 	while (got < g_count) {
 		ssize_t n = rx(s, &r, got ? g_timeout_s * 1000 : 600000);
 		if (n <= 0) break;
