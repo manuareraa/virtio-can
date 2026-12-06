@@ -194,6 +194,19 @@ Results go to `results/<UTC time>/`: one raw log per measurement, the full
 command log `metrics.log`, and a generated `summary.md`. To regenerate the
 summary from the raw logs, run `scripts/metrics.sh summarize results/<dir>`.
 
+**6. CI check** (pass/fail, about 10 seconds once the guests are up)
+
+```bash
+scripts/ci-check.sh
+```
+
+Starts the guests if needed, sends 10,000 sequence-numbered frames each way
+(QNX → Linux unpaced, Linux → QNX paced at 10,000 fps) and 500 round trips,
+and exits 0 only if nothing was lost, reordered, duplicated or corrupted (1 on
+a failed check, 2 if a guest or `can0` is not ready). A CI job runs this after
+building a new QNX image. A step-by-step tutorial is in
+[`docs/CODELAB.md`](docs/CODELAB.md).
+
 **Test tool:** [`tools/vcantool`](tools/vcantool) builds for both QNX and
 Linux from one source file. It provides `send`, `dump`, `echo`, `ping` (RTT
 percentiles), `flood` (optionally paced) and `check` (sequence-numbered loss,

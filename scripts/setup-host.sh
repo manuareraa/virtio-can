@@ -41,7 +41,7 @@ log "host: $(uname -sr); $(. /etc/os-release && echo "$PRETTY_NAME")"
 [ -e /dev/kvm ] || log "WARNING: /dev/kvm not found; the guests need KVM"
 
 # --- packages ---------------------------------------------------------------
-PKGS="build-essential git curl socat busybox-static iproute2 kmod
+PKGS="build-essential git curl socat busybox-static iproute2 kmod can-utils
       libglib2.0-dev ninja-build meson pkg-config libpixman-1-dev libslirp-dev python3-tomli
       flex bison bc libelf-dev libssl-dev cpio"
 missing=$(for p in $PKGS; do dpkg -s "$p" >/dev/null 2>&1 || echo "$p"; done | tr '\n' ' ')
