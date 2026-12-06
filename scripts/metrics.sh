@@ -16,7 +16,7 @@ REPO=$PWD
 : "${QNX_PORT:=2240}"
 : "${BUS:=vcbus0}"
 : "${VHU_SRC:=$HOME/vc-src/vhost-device}"
-: "${PACED_FPS:=20000}"      # Linux -> QNX stream rate; probes: no loss to 30k classic, FD lost 0.1% at 30k
+: "${PACED_FPS:=20000}"      # Linux -> QNX stream rate (CAN has no flow control: README "Where it stops")
 STREAM_N=1000000; PING_N=10000; MODE=full
 case "${1:-}" in
 quick)     STREAM_N=100000; PING_N=2000; MODE=quick ;;
