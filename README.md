@@ -1,0 +1,304 @@
+# virtio-can for QNX 8: `devs-can-virtio.so`
+
+A clean-room VIRTIO 1.4 CAN device driver for QNX 8.0's io-sock SocketCAN
+stack ([qnx/socketcan](https://github.com/qnx/socketcan)). With it, a QNX 8
+virtual machine gets a `can0` interface that shares one virtual CAN bus with
+Linux guests and host tools. Classic CAN and 64-byte CAN FD frames work in
+both directions.
+
+## In 30 seconds
+
+- **Problem:** QNX ECU software is tested on real CAN hardware, or not at all
+  until hardware exists. CI machines and cloud runners have no CAN bus.
+  VIRTIO 1.4 (2026) defines a standard virtual CAN device, and Linux has a
+  driver for it. We found no public QNX 8 implementation.
+- **What we built:** `devs-can-virtio.so`, an io-sock driver module (about
+  1,800 lines of C, Apache-2.0) written from the VIRTIO 1.4 specification.
+  An unmodified QNX application using the standard SocketCAN API on `can0` now
+  talks to a Linux VM and the host over one virtual bus.
+- **Proof, from the committed logs in [`results/20261206T140455Z`](results/20261206T140455Z/summary.md):**
+  - 4 streams of 1,000,000 frames each (classic and FD64, both directions):
+    0 lost, 0 reordered, 0 duplicates, 0 corrupt.
+  - QNX ↔ Linux round trip: p50 381–406 µs, p99 551–699 µs over 40,000 echoes,
+    0 lost.
+  - The driver dropped no frames (`rx_dropped 0`, `tx_queue_full 0`).
+- **Who it is for:** a team that wants to CI-test a QNX ECU image against a
+  virtual vehicle bus: boot the image in QEMU, drive it with recorded or
+  simulated CAN traffic from Linux, and check what it sends back. No hardware,
+  same SocketCAN code as on the target.
+
+## Architecture
+
+```
+ QNX 8.0 guest (QEMU/KVM)                     Linux 7.3.8 guest (QEMU/KVM)
+ +--------------------------------+           +-------------------------------+
+ | app: vcantool / your ECU code  |           | app: vcantool, can-utils, ... |
+ |   SocketCAN socket on can0     |           |   SocketCAN socket on can0    |
+ | io-sock                        |           | Linux CAN core                |
+ |   mods-can.so (qnx/socketcan)  |           |   virtio_can (stock kernel)   |
+ |   devs-can-virtio.so  <- THIS  |           |                               |
+ |     pci-server: BARs, INTx     |           |                               |
+ |     3 split virtqueues:        |           |                               |
+ |     Tx, Rx, control            |           |                               |
+ +---------------|----------------+           +---------------|---------------+
+     virtio-pci 1af4:1064 (vhost-user-test-device-pci, virtio-id 36)
+                 |                                            |
+       vhost-user socket                            vhost-user socket
+                 |                                            |
+   vhost-device-can (rust-vmm)                  vhost-device-can (rust-vmm)
+                 |                                            |
+                 +-------------- host vcan "vcbus0" ----------+
+                                 (mtu 72: CAN FD)
+                                       |
+                            host tools (candump, CI checks, ...)
+```
+
+Each guest has its own `vhost-device-can` backend process. Both backends
+attach to the same host `vcan` interface, so every frame one guest sends
+reaches the other guest and any host socket on `vcbus0`.
+
+Inside the driver ([`driver/can-virtio`](driver/can-virtio)):
+
+| File | What it does |
+|---|---|
+| `virtio_can_spec.h` | Wire format from VIRTIO 1.4 section 5.21: feature bits, `virtio_can_tx_out`/`rx`/`control_out`, result and status codes |
+| `vtpci.c/h` | virtio-pci "modern" transport (spec 4.1): finds the capabilities, maps BARs, negotiates features, sets up split virtqueues (spec 2.7) |
+| `qnxpci.c/h` | QNX side: pci-server lookup (`pci_device_find`, `pci_device_attach`, `pci_device_read_ba`), `mmap_device_memory`, INTx as a pulse via `InterruptAttachEvent` |
+| `vtcan.c` | The SocketCAN board: `sockcan_alloc`/`sockcan_register`/`sockcan_output`; Tx path with 32 virtqueue slots plus a 1,024-frame software queue; 64 Rx buffers of 80 bytes; control queue START/STOP with a 1 s timeout; bus-off handling; `hw.vtcan.N.*` sysctl counters |
+
+Design points:
+
+- **Negotiated features:** `VERSION_1`, `CAN_CLASSIC`, `CAN_FD`, and
+  `LATE_TX_ACK` if offered. With the demo backend the result is `0x100000003`.
+  `EVENT_IDX` is not used, so every used-ring update raises an interrupt.
+- **Interrupts:** legacy INTx is delivered as a pulse to a kernel thread
+  (`kthread_add`). That thread completes Tx, refills Rx and calls
+  `sockcan_output()`, in the way the Apache-2.0 `can-libcan` board does.
+- **Robustness:** Rx buffers are always 80 bytes, so a backend that writes a
+  full FD frame cannot overflow them. After a Tx `NOT_OK`, the driver re-reads
+  the config status to catch bus-off. A control request that gets no answer
+  fails after 1 s instead of hanging io-sock (seen when a backend was killed
+  mid-run).
+- **Up to 8 functions:** each VIRTIO CAN PCI function becomes `can0`, `can1`,
+  and so on.
+
+### Platform finding: io-sock PCI drivers and non-network functions
+
+The first version of the driver was a normal io-sock PCI driver
+(`DRIVER_MODULE(..., pci, ...)`). Its probe was never called, although
+`pci-tool` listed the VIRTIO CAN function (class 0x07/0x80). io-sock's
+`mods-pci.so` did not offer that function to drivers; io-sock's PCI drivers
+are network drivers. So `devs-can-virtio.so` finds and owns its function
+through the public pci-server API, as a QNX resource-manager driver does, and
+loads as a pseudo-device module (`SI_SUB_PSEUDO`, like the Apache-2.0
+`can-dummy` board). This is useful to anyone writing a PCI CAN driver for
+io-sock.
+
+## QNX evidence
+
+Everything below runs on QNX 8.0 (SDP 8.0, x86_64 guest built with
+`mkqnximage`):
+
+- `devs-can-virtio.so` is built with `qcc` through the standard QNX recursive
+  makefiles (`driver/can-virtio/common.mk`), for x86_64 and aarch64le, with
+  `-Wall -Werror`. Only the x86_64 build has been run (in the QEMU guest).
+- It loads into **io-sock** next to `mods-can.so` from qnx/socketcan:
+  `io-sock ... -m /system/lib/dll/mods-can.so -d /system/lib/dll/devs-can-virtio.so`
+  (set through `__IOSOCK_OPTIONS__` in the image, see
+  `scripts/build-qnx-image.sh`).
+- It uses the QNX **pci-server** client API (`<pci/pci.h>`, `libpci`) and
+  `mmap_device_memory`. Interrupts arrive as **pulses**: `InterruptAttachEvent`,
+  `MsgReceivePulse`, `InterruptUnmask`.
+- It exposes FreeBSD-style **sysctl** counters (`sysctl hw.vtcan.0`) and its attach
+  and error messages land in **slog2** (`slog2info | grep vtcan0`).
+- `can0` is configured with the QNX `ifconfig` (`ifconfig can0 mtu 72 up`
+  enables CAN FD). Applications use the QNX SocketCAN API
+  (`<hw/socketcan.h>`).
+- The demo and metric logs show `uname -sr` = `QNX 8.0.0` and the driver's
+  counters before and after each run
+  ([`env.txt`](results/20261206T140455Z/env.txt),
+  [`sysctl-before.txt`](results/20261206T140455Z/sysctl-before.txt),
+  [`sysctl-after.txt`](results/20261206T140455Z/sysctl-after.txt)).
+
+## Build and run
+
+Tested on Ubuntu 24.04 under WSL2 (x86_64, KVM) with QNX SDP 8.0. All scripts
+log every step to `~/vc-build/logs/`.
+
+**Prerequisites**
+
+- An x86_64 Linux host with `/dev/kvm` and the `vcan` kernel module.
+- QNX SDP 8.0, installed with the QNX Software Center under your own myQNX
+  licence (default path `$HOME/qnx800`; override it with `QNX_SDP=`).
+
+**1. Host pieces (one time, safe to re-run)**
+
+```bash
+scripts/setup-host.sh
+```
+
+This installs missing apt packages and builds QEMU 11.1.4 from the release
+tarball (sha256 checked). It clones rust-vmm `vhost-device` at `ff9c679`,
+applies [`backend/patches`](backend/patches), builds `vhost-device-can` and
+runs its unit tests (39 pass). It also checks out qnx/socketcan at `6e86ea4`.
+
+**2. Guest images**
+
+```bash
+scripts/build-qnx-image.sh
+```
+
+```bash
+scripts/build-linux-guest.sh
+```
+
+The QNX image is a stock `mkqnximage` QEMU image, with `mods-can.so`,
+`devs-can-virtio.so` and `vcantool` added and io-sock set to load them.
+Root ssh uses a throwaway key that the script generates. The Linux guest is
+kernel.org 7.3.8 (sha256 checked) with `CONFIG_CAN_VIRTIO_CAN=y`, plus a
+busybox initramfs.
+
+**3. Start both guests**
+
+```bash
+scripts/run-qnx-guest.sh start
+```
+
+```bash
+scripts/run-linux-guest.sh start
+```
+
+The first start creates the host bus (`sudo ip link add vcbus0 type vcan`, mtu
+72) and one `vhost-device-can` per guest. Use `status` or `stop` to check or
+stop them. Root ssh into the QNX guest is on 127.0.0.1:2240 with
+`~/vc-build/keys/vc_qnx`; `scripts/run-linux-guest.sh sh 'cmd'` runs a
+command in the Linux guest.
+
+**4. Demo** (about a minute; `PAUSE=3` slows it down for recording)
+
+```bash
+scripts/demo.sh
+```
+
+It shows the driver attached on QNX, then classic and FD frames
+QNX → Linux and Linux → QNX, a 2,000-frame round trip, and a 100,000-frame
+loss and reorder check.
+
+**5. Metrics** (full run about 5 minutes; `quick` uses 100k-frame streams)
+
+```bash
+scripts/metrics.sh
+```
+
+Results go to `results/<UTC time>/`: one raw log per measurement, the full
+command log `metrics.log`, and a generated `summary.md`. To regenerate the
+summary from the raw logs, run `scripts/metrics.sh summarize results/<dir>`.
+
+**Test tool:** [`tools/vcantool`](tools/vcantool) builds for both QNX and
+Linux from one source file. It provides `send`, `dump`, `echo`, `ping` (RTT
+percentiles), `flood` (optionally paced) and `check` (sequence-numbered loss,
+reorder, duplicate and corruption check).
+
+## Results
+
+Run `20261206T140455Z`: driver `1703df7`, backend `vhost-device-can`
+`45be8b0`, QEMU 11.1.4, host i7-13620H (16 threads) on WSL2 Linux 6.18. The
+raw logs and generated tables are in [`results/20261206T140455Z`](results/20261206T140455Z/summary.md).
+
+**Round trip.** One side pings and the other echoes. 10,000 frames per row:
+
+| Pinger → echoer | Frame | Lost | p50 µs | p99 µs | p99.9 µs | max µs |
+|---|---|---|---|---|---|---|
+| Linux → QNX → Linux | classic 8 B | 0 | 380.7 | 575.2 | 964.6 | 1820.4 |
+| Linux → QNX → Linux | FD 64 B | 0 | 389.6 | 551.3 | 1001.5 | 1372.3 |
+| QNX → Linux → QNX | classic 8 B | 0 | 406.2 | 699.3 | 1187.0 | 1875.5 |
+| QNX → Linux → QNX | FD 64 B | 0 | 398.9 | 573.6 | 979.1 | 1877.2 |
+
+Each round trip crosses two guests, two vhost-user backends and the host vcan
+twice.
+
+**Streams.** 1,000,000 sequence-numbered frames each:
+
+| Stream | Sender | Received | Lost | Reordered | Dup | Corrupt | Receive rate |
+|---|---|---|---|---|---|---|---|
+| Linux → QNX, classic | paced at 20,000 fps | 1,000,000 | 0 | 0 | 0 | 0 | 20,302 fps |
+| Linux → QNX, FD 64 B | paced at 20,000 fps | 1,000,000 | 0 | 0 | 0 | 0 | 20,302 fps |
+| QNX → Linux, classic | unpaced, 14,128 fps | 1,000,000 | 0 | 0 | 0 | 0 | 13,918 fps |
+| QNX → Linux, FD 64 B | unpaced, 14,434 fps | 1,000,000 | 0 | 0 | 0 | 0 | 14,220 fps |
+
+For scale: a fully loaded 500 kbit/s classic CAN bus carries about 4,000
+frames/s.
+
+**Driver counters over the whole run** (`hw.vtcan.0`): `rx_ok` 2,079,338,
+`tx_ok` 2,040,080, `rx_dropped` 0, `tx_queue_full` 0, `tx_not_ok` 0, `busoff` 0.
+That is 2,000,000 stream frames received, plus 40,080 round-trip frames each
+way, plus the 39,258 limit-run frames described below.
+
+**Where it stops.** With no pacing, Linux's `virtio_can` completes a send as
+soon as the backend writes it to the host socket, so it can offer 235,914
+frames/s. In that 100,000-frame burst toward QNX, 39,258 frames reached the
+driver and 21,763 reached the application. The losses happen before the
+driver (host side) and above it (socket buffer); the driver dropped none.
+An earlier 100k-frame probe lost nothing at 30,000 fps for classic frames and
+lost 4.3% at 50,000 fps. CAN has no flow control, so a real bus behaves the
+same way: a receiver that falls behind loses frames.
+
+## Limits
+
+- **Transport:** legacy INTx only (no MSI-X), memory BARs only, and no
+  `EVENT_IDX`. DMA addresses are guest-physical, so there is no IOMMU or
+  SMMU translation.
+- **Throughput:** with no flow control, about 20–30k frames/s Linux → QNX is
+  lossless on this host, and about 14k frames/s QNX → Linux unpaced. This is
+  enough for real CAN rates, but not a stress-test ceiling.
+- **Features:** no RTR frames (the demo backend does not offer
+  `VIRTIO_CAN_F_RTR_FRAMES`). `LATE_TX_ACK` is negotiated if offered, but the
+  demo backend completes Tx synchronously.
+- **Backend:** `vhost-device-can` is still work in progress upstream. We run
+  it with two local fixes ([`backend/patches`](backend/patches); see below).
+  Its START/STOP commands do not change the host interface.
+- **Test setup:** both guests run on one host under QEMU/KVM, and the numbers
+  come from one machine (WSL2). The QNX Hypervisor was not tested.
+
+## Specification and backend defects found
+
+We wrote these up in [`docs/upstream-notes.md`](docs/upstream-notes.md),
+ready to send upstream. None has been filed yet.
+
+- **VIRTIO 1.4 (cs01) section 5.21, CAN device:**
+  - S1: the late Tx ack feature has two names.
+  - S2: `VIRTIO_CAN_OK` is used, but `VIRTIO_CAN_RESULT_OK` is the name defined.
+  - S3: the minimum Rx buffer size is ambiguous because of the flexible
+    `sdu[]`.
+  - S4: the conformance sections list almost nothing.
+  - S5: `length`/`sdu` is undefined for RTR frames.
+  - S6: the device-readable/writable split of requests is implied, not
+    stated.
+  - S7: the Feature bits subsection is missing its `\label`.
+- **rust-vmm `vhost-device-can` (ff9c679):**
+  - B1: guest Tx frames are echoed back into the sender's own Rx queue.
+    Fixed in patch 0001.
+  - B2: Rx descriptors leak when the frame FIFO is empty, which permanently
+    stops reception. With `EVENT_IDX`, the fix as first written caused a busy
+    loop, so it was extended. Both are in patch 0002, with unit tests that
+    fail or hang without it.
+  - Behaviour notes N1–N5, such as Rx always writing 80 bytes and Tx failure
+    setting bus-off with no notification.
+
+## How this differs from Phoenix CAN
+
+Phoenix CAN is our separate entry, in the Low-level category. The two do not
+share code.
+
+| | Phoenix CAN | virtio-can (this repo) |
+|---|---|---|
+| Hardware | CTU CAN FD controller (`ctucan_pci`), a real CAN IP core | VIRTIO 1.4 CAN, a paravirtual device |
+| QNX driver model | Two-process resource manager; `/dev/canN` with a devctl API | io-sock SocketCAN module; standard `can0` sockets |
+| Focus | Fault tolerance: recovery from driver crashes and hangs, live update, QPLMS, secpol | Interoperability: QNX and Linux guests on one bus; VM and CI testing without CAN hardware |
+| Category | Low-level | Automotive & Mobility |
+
+## Licence and provenance
+
+Apache-2.0 (see [`LICENSE`](LICENSE)). [`CLEANROOM.md`](CLEANROOM.md) lists
+every source used. The Linux virtio CAN driver source was never opened: the
+Linux kernel is only run as the peer guest.

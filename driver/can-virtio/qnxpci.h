@@ -3,13 +3,14 @@
  * Thin wrapper over the QNX pci-server client API (<pci/pci.h>) and QNX
  * interrupt events, for devs-can-virtio.so.
  *
- * Why this exists: io-sock's mods-pci.so builds its newbus PCI device list
- * with pci_device_find(..., PCI_CCODE(0x02, any, any)), i.e. network-class
- * functions only. A VIRTIO CAN function reports class 0x07/0x80 and a native
- * CAN controller 0x0c/0x09, so neither ever becomes a pci0 child and a
- * DRIVER_MODULE(..., pci, ...) probe is never called. The driver therefore
- * finds and owns its PCI function directly through pci-server, the same way
- * a QNX resource-manager driver does, and runs as a pseudo-device module.
+ * Why this exists: on QNX 8.0, io-sock's mods-pci.so did not offer the
+ * VIRTIO CAN function (class 0x07/0x80) to a DRIVER_MODULE(..., pci, ...)
+ * driver: the probe was never called, while pci-tool listed the function.
+ * (io-sock's PCI drivers are network drivers; other non-network classes,
+ * such as a native CAN controller at 0x0c/0x09, were not tested.)
+ * The driver therefore finds and owns its PCI function directly through
+ * pci-server, the same way a QNX resource-manager driver does, and runs
+ * as a pseudo-device module.
  *
  * This header uses only fixed-width C types so that it can be included from
  * the FreeBSD-flavoured io-sock code without pulling in QNX system headers.

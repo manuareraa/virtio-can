@@ -45,9 +45,8 @@ from can-utils or other CAN tools.
 
 ## How the platform finding was made
 
-The finding that io-sock's `mods-pci.so` enumerates only network-class PCI
-functions (see the README) came from observed behaviour: the driver's
-`DRIVER_MODULE(..., pci, ...)` probe was never called for the CAN function
-while `pci-tool` showed it present, and the module's `pci_device_find` call
-uses a network class-code filter. No QNX code was copied; the driver works
+The finding that io-sock's `mods-pci.so` did not offer the VIRTIO CAN PCI
+function to `DRIVER_MODULE(..., pci, ...)` drivers (see the README) is
+observed behaviour: the driver's probe was never called for the VIRTIO CAN
+function while `pci-tool` listed it. No QNX code was copied; the driver works
 around it with the public pci-server API.
