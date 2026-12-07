@@ -378,8 +378,8 @@ Details are in [`docs/upstream-notes.md`](docs/upstream-notes.md).
     hangs without that part). PR #924 handles the same busy loop.
   - Upstream PRs tested (2026-12-07): ff9c679 with PRs #924 and #937 merged
     passes `scripts/ci-check.sh` with both guests (10,000 frames each way,
-    0 lost), and a QNX guest no longer receives its own frames. Not yet
-    reported on the PRs.
+    0 lost), and a QNX guest no longer receives its own frames. Reported
+    on both PRs on 2026-12-07.
   - Behaviour notes N1–N5, such as Rx always writing 80 bytes and Tx failure
     setting bus-off with no notification.
 
