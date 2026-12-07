@@ -13,7 +13,10 @@ running it against rust-vmm `vhost-device-can`.
   [#923](https://github.com/rust-vmm/vhost-device/issues/923) (fix in PR
   [#924](https://github.com/rust-vmm/vhost-device/pull/924)). We found them on
   our own and wrote our own fixes; the patches here stay until the upstream
-  fixes are merged. N1 is also reported upstream as
+  fixes are merged. PR #924 also handles the EVENT_IDX busy loop (B2b).
+  With PRs #924 and #937 merged onto ff9c679, `scripts/ci-check.sh` passes
+  with both guests (10,000 frames each way, 0 lost) and a guest no longer
+  receives its own frames (tested 2026-12-07). N1 is also reported upstream as
   [#1008](https://github.com/rust-vmm/vhost-device/issues/1008).
 
 Spec references are to the `v1.4-cs01` tag of

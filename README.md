@@ -375,8 +375,11 @@ Details are in [`docs/upstream-notes.md`](docs/upstream-notes.md).
     stops reception. Upstream issue #923, fix in open PR #924. Our fix,
     patch 0002, has unit tests that fail without it. With `EVENT_IDX`, our
     first version of the fix caused a busy loop, so it was extended (a test
-    hangs without that part). We have not checked whether PR #924 has the
-    same busy loop.
+    hangs without that part). PR #924 handles the same busy loop.
+  - Upstream PRs tested (2026-12-07): ff9c679 with PRs #924 and #937 merged
+    passes `scripts/ci-check.sh` with both guests (10,000 frames each way,
+    0 lost), and a QNX guest no longer receives its own frames. Not yet
+    reported on the PRs.
   - Behaviour notes N1–N5, such as Rx always writing 80 bytes and Tx failure
     setting bus-off with no notification.
 
