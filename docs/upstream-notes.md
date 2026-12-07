@@ -1,10 +1,20 @@
-# Upstream notes (ready to send, not filed)
+# Upstream notes
 
 These came up while writing `devs-can-virtio.so` from the specification and
-running it against rust-vmm `vhost-device-can`. Each entry can be sent as it
-stands: spec items to the OASIS VIRTIO TC (virtio-comment list), backend items
-to [rust-vmm/vhost-device](https://github.com/rust-vmm/vhost-device). **None
-has been filed yet.**
+running it against rust-vmm `vhost-device-can`.
+
+- **Spec items (S1-S7):** written so they can go to the OASIS VIRTIO TC
+  (virtio-comment list) as they stand. Not sent yet. S1, S2 and S7 are still
+  present on the spec's main branch (bb1dd2e, June 2026), checked 2026-12-07.
+- **Backend items (B1, B2):** both were already reported upstream before we
+  hit them, and both have open fix PRs (checked 2026-12-07): B1 is
+  [#925](https://github.com/rust-vmm/vhost-device/issues/925) (fix in PR
+  [#937](https://github.com/rust-vmm/vhost-device/pull/937)), B2 is
+  [#923](https://github.com/rust-vmm/vhost-device/issues/923) (fix in PR
+  [#924](https://github.com/rust-vmm/vhost-device/pull/924)). We found them on
+  our own and wrote our own fixes; the patches here stay until the upstream
+  fixes are merged. N1 is also reported upstream as
+  [#1008](https://github.com/rust-vmm/vhost-device/issues/1008).
 
 Spec references are to the `v1.4-cs01` tag of
 [oasis-tcs/virtio-spec](https://github.com/oasis-tcs/virtio-spec) (commit
@@ -86,10 +96,10 @@ referenced. **Proposed fix:**
 
 Both defects below have fixes with unit tests in this repository's
 [`backend/patches`](../backend/patches), formatted with `git format-patch` so
-they can go upstream as a pull request. With both applied, all 39 unit tests
+they can be compared with the upstream PRs. With both applied, all 39 unit tests
 pass.
 
-### B1. Guest Tx frames are echoed back to the same guest (patch 0001)
+### B1. Guest Tx frames are echoed back to the same guest (patch 0001; upstream #925)
 
 **Symptom:** every frame a guest transmits also arrives in that guest's own
 Rxq. Measured: 100 frames sent, the QNX driver's `rx_ok` rose by 100, and a
@@ -108,7 +118,7 @@ filters the socket's own frames, while other sockets on the interface (other
 guests, host tools) still see them. The dup uses `SO_RCVTIMEO` instead of
 `O_NONBLOCK`, so the Tx side keeps blocking semantics.
 
-### B2. Rx descriptors leak when the frame FIFO is empty (patch 0002)
+### B2. Rx descriptors leak when the frame FIFO is empty (patch 0002; upstream #923)
 
 **Symptom:** with a Linux guest, reception stopped for good after a few
 thousand frames. Frames were visible on the host interface, the backend
@@ -139,7 +149,7 @@ pass with the patch.
 ### Behaviour notes (not necessarily bugs)
 
 - **N1. Rx always writes a full 80-byte frame**, header plus 64-byte `sdu`,
-  even when `VIRTIO_CAN_F_CAN_FD` is not negotiated. A driver that posts the
+  even when `VIRTIO_CAN_F_CAN_FD` is not negotiated (upstream #1008). A driver that posts the
   classic minimum (16 + 8 bytes, see S3) gets a write beyond its buffer, or
   the device must fail the request. Suggest writing only `16 + length` bytes
   and reporting that as the used length.

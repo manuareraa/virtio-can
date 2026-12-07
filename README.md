@@ -338,7 +338,8 @@ system.
   `VIRTIO_CAN_F_RTR_FRAMES`). `LATE_TX_ACK` is negotiated if offered, but the
   demo backend completes Tx synchronously.
 - **Backend:** `vhost-device-can` is still work in progress upstream. We run
-  it with two local fixes ([`backend/patches`](backend/patches); see below).
+  it with two local fixes for bugs already reported upstream
+  ([`backend/patches`](backend/patches); see below).
   Its START/STOP commands do not change the host interface.
 - **Control queue:** START/STOP requests are polled for up to 1 s each. They
   run only when `can0` goes up or down, never on the data path.
@@ -350,8 +351,7 @@ system.
 
 ## Specification and backend defects found
 
-We wrote these up in [`docs/upstream-notes.md`](docs/upstream-notes.md),
-ready to send upstream. None has been filed yet.
+Details are in [`docs/upstream-notes.md`](docs/upstream-notes.md).
 
 - **VIRTIO 1.4 (cs01) section 5.21, CAN device:**
   - S1: the late Tx ack feature has two names.
@@ -363,13 +363,20 @@ ready to send upstream. None has been filed yet.
   - S6: the device-readable/writable split of requests is implied, not
     stated.
   - S7: the Feature bits subsection is missing its `\label`.
-- **rust-vmm `vhost-device-can` (ff9c679):**
+  - Not yet sent to the VIRTIO TC. S1, S2 and S7 are still present on the
+    spec's main branch (bb1dd2e, June 2026), checked 2026-12-07.
+- **rust-vmm `vhost-device-can` (ff9c679):** both bugs were already reported
+  upstream before we hit them; we found them on our own while bringing up the
+  driver, and carry our own fixes until the upstream fixes are merged.
   - B1: guest Tx frames are echoed back into the sender's own Rx queue.
-    Fixed in patch 0001.
+    Upstream issue rust-vmm/vhost-device#925, fix in open PR #937. Our fix:
+    patch 0001.
   - B2: Rx descriptors leak when the frame FIFO is empty, which permanently
-    stops reception. With `EVENT_IDX`, the fix as first written caused a busy
-    loop, so it was extended. Both are in patch 0002, with unit tests that
-    fail or hang without it.
+    stops reception. Upstream issue #923, fix in open PR #924. Our fix,
+    patch 0002, has unit tests that fail without it. With `EVENT_IDX`, our
+    first version of the fix caused a busy loop, so it was extended (a test
+    hangs without that part). We have not checked whether PR #924 has the
+    same busy loop.
   - Behaviour notes N1–N5, such as Rx always writing 80 bytes and Tx failure
     setting bus-off with no notification.
 
