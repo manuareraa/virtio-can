@@ -355,7 +355,9 @@ system.
     VMX does not expose the "virtualize APIC accesses" control.
   - AMD host (Ryzen 7 7735HS, Linux KVM, nested SVM): the hypervisor host
     boots and `qvm-check` passes. But `qvm` stops with "Memory fault" on
-    every guest start, even a 512 MB, 1 CPU guest from a clean boot.
+    every guest start, even a 512 MB, 1 CPU guest from a clean boot. Turning
+    on AVIC in the host KVM and trying a named CPU model (EPYC-Milan) did not
+    change this.
   - A `vdev-virtio-can` virtual device for the QNX Hypervisor is designed
     but not built; it needs bare-metal x86 hardware or a supported board.
 
