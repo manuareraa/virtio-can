@@ -347,7 +347,17 @@ system.
   numbers show priority behaviour inside the QNX guest, not end-to-end
   real-time guarantees.
 - **Test setup:** both guests run on one host under QEMU/KVM, and the numbers
-  come from one machine (WSL2). The QNX Hypervisor was not tested.
+  come from one machine (WSL2).
+- **QNX Hypervisor:** not tested with a guest, because no machine we have can
+  run one. We installed the QNX 8.0 hypervisor packages and built a hypervisor
+  host image and a small guest with `mkqnximage` (both built cleanly).
+  - Intel host (WSL2 under Hyper-V): `qvm-check` fails. Hyper-V's nested
+    VMX does not expose the "virtualize APIC accesses" control.
+  - AMD host (Ryzen 7 7735HS, Linux KVM, nested SVM): the hypervisor host
+    boots and `qvm-check` passes. But `qvm` stops with "Memory fault" on
+    every guest start, even a 512 MB, 1 CPU guest from a clean boot.
+  - A `vdev-virtio-can` virtual device for the QNX Hypervisor is designed
+    but not built; it needs bare-metal x86 hardware or a supported board.
 
 ## Specification and backend defects found
 
