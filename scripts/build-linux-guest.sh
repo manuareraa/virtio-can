@@ -4,6 +4,8 @@
 # with the upstream virtio CAN driver built in (CONFIG_CAN_VIRTIO_CAN=y) and a
 # tiny busybox initramfs carrying a static vcantool. Every step is logged to $LOG.
 #   usage: build-linux-guest.sh
+# EXTRA_BINS="path ..." adds more static binaries to /bin in the initramfs
+# (scripts/ci-vehicle.sh uses it for the CANopen tester: canopend, cocomm).
 # The kernel driver is only built and run here; its source is not read or used
 # by this project (see CLEANROOM.md).
 set -euo pipefail
@@ -13,6 +15,7 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 : "${VC_BUILD:=$HOME/vc-build}"
 : "${BUSYBOX:=/bin/busybox}"                           # statically linked (Ubuntu busybox-static)
 : "${JOBS:=$(nproc)}"
+: "${EXTRA_BINS:=}"
 KSRC=$VC_SRC/linux-$KVER
 OUT=$VC_BUILD/linuxvm
 mkdir -p "$VC_BUILD/logs" "$OUT"
@@ -59,6 +62,11 @@ for a in sh ip ifconfig mount udhcpc nc setsid poweroff timeout cat echo sleep g
 	ln -s busybox "$R/bin/$a"
 done
 cp "$TOOL" "$R/bin/vcantool"
+for b in $EXTRA_BINS; do
+	file "$b" | grep -q "statically linked" || { log "ERROR: $b is not static"; exit 1; }
+	n=$(basename "$b"); n=${n%.linux-x86_64}
+	cp "$b" "$R/bin/$n"; log "extra binary: /bin/$n ($(stat -c %s "$b") bytes)"
+done
 cat > "$R/init" <<'EOF'
 #!/bin/sh
 # virtio-can Linux peer: bring up can0 and offer a command shell on TCP 23

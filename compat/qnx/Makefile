@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Build an UNMODIFIED CANopenLinux + CANopenNode tree (canopend) for QNX 8.0, plus the same tree for
 # Linux as the tester. The only QNX-specific code is this directory (compat/qnx).
-#   make CO_SRC=<CANopenLinux checkout> OUT=<build dir> [qnx] [linux]
+#   make CO_SRC=<CANopenLinux checkout> OUT=<build dir> [fetch] [qnx] [linux]
+# `make fetch` clones the exact upstream commits the committed results were made with.
 CO_SRC ?= $(HOME)/vc-build/vehicle/src/CANopenLinux
 OUT ?= $(HOME)/vc-build/vehicle/build
 SOCKETCAN_DIR ?= $(HOME)/vc-src/socketcan
@@ -17,7 +18,17 @@ SRCS = $(CO_SRC)/CO_driver.c $(CO_SRC)/CO_error.c $(CO_SRC)/CO_epoll_interface.c
   $(CANOPEN)/example/OD.c $(CO_SRC)/CO_main_basic.c
 INC = -I$(CO_SRC) -I$(CANOPEN) -I$(CANOPEN)/example
 DEFS = -DCO_CONFIG_DEBUG=0
+CO_LINUX_REV = f1348d4
+CO_NODE_REV = ef9ac3a
 all: qnx linux
+fetch:
+	test -d $(CO_SRC) || git clone https://github.com/CANopenNode/CANopenLinux.git $(CO_SRC)
+	git -C $(CO_SRC) checkout -q $(CO_LINUX_REV)
+	git -C $(CO_SRC) submodule update --init -q
+	git -C $(CANOPEN) checkout -q $(CO_NODE_REV)
+	git -C $(CO_SRC) log -1 --format='CANopenLinux %h'
+	git -C $(CANOPEN) log -1 --format='CANopenNode %h'
+	git -C $(CO_SRC) status --short --ignore-submodules=none
 qnx: $(OUT)/canopend.qnx-x86_64
 linux: $(OUT)/canopend.linux-x86_64 $(OUT)/cocomm.linux-x86_64
 $(OUT)/canopend.qnx-x86_64: $(SRCS) $(HERE)qnx_compat.c $(wildcard $(HERE)include/*.h $(HERE)include/*/*.h)
@@ -29,4 +40,4 @@ $(OUT)/canopend.linux-x86_64: $(SRCS)
 	gcc -O2 -std=gnu11 $(DEFS) $(INC) -static -o $@ $(SRCS) -lpthread
 $(OUT)/cocomm.linux-x86_64: $(wildcard $(CO_SRC)/cocomm/*.c)
 	gcc -O2 -std=gnu11 -static -o $@ $^
-.PHONY: all qnx linux
+.PHONY: all fetch qnx linux

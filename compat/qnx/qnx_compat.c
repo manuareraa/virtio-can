@@ -8,8 +8,11 @@
  *   epoll_create/epoll_ctl/epoll_wait  a registration table per epoll fd; epoll_wait() is poll().
  *                                      Level-triggered; EPOLLONESHOT is supported, EPOLLET is not.
  *   eventfd                            a datagram socket connected to itself: write() queues an
- *                                      8-byte datagram, read() takes one. The counter is not summed
- *                                      (each write is one wake-up), which is all an event loop needs.
+ *                                      8-byte datagram. When epoll_wait() reports the eventfd it
+ *                                      collapses all queued datagrams into one, so the next read()
+ *                                      consumes every pending wake-up as a Linux eventfd read does.
+ *                                      The counter value is not summed (an event loop only needs
+ *                                      the wake-up).
  *   timerfd_create/timerfd_settime     the same self-connected socket; epoll_wait() wakes at the
  *                                      next deadline and queues one 8-byte expiry count.
  *                                      A timerfd only fires while some thread is in epoll_wait() on
@@ -52,6 +55,7 @@
 struct reg { int fd; int armed; struct epoll_event ev; };
 struct epset { int used; int n; unsigned rot; struct reg r[MAXREG]; };
 struct tfd { int used; int64_t deadline_ns; int64_t interval_ns; };   /* deadline 0 = disarmed */
+static unsigned char g_efd[256];   /* 1 = fd is an eventfd */
 
 static struct epset g_ep[MAXFD];
 static struct tfd g_tfd[MAXFD];
@@ -102,6 +106,7 @@ static int selfsock(int nonblock) {
     }
 ok:
     if (fd >= MAXFD) { close(fd); errno = EMFILE; return -1; }
+    g_efd[fd] = 0;
     if (nonblock) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
     return fd;
 }
@@ -196,6 +201,19 @@ static void disarm(int epfd, int fd) {
     pthread_mutex_unlock(&g_lock);
 }
 
+/* Linux eventfd: one read() takes all pending wake-ups. Here each write() is a datagram, so
+ * drain the queue and leave exactly one for the reader. Without this, a writer that wakes the loop
+ * faster than it reads (one datagram per epoll_wait) fills the socket and write() fails ENOBUFS. */
+static void collapse(int fd) {
+    uint64_t v; int k = 0, type = 0;
+    socklen_t l = sizeof type;
+    /* close() is not wrapped, so the fd number may now belong to another socket: only touch a
+     * datagram socket (CAN_RAW sockets are SOCK_RAW) */
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &l) != 0 || type != SOCK_DGRAM) { g_efd[fd] = 0; return; }
+    while (recv(fd, &v, sizeof v, MSG_DONTWAIT) == (ssize_t)sizeof v) k++;
+    if (k) { v = 1; (void)send(fd, &v, sizeof v, MSG_DONTWAIT); }
+}
+
 int epoll_wait(int epfd, struct epoll_event *events, int maxevents, int timeout_ms) {
     struct reg r[MAXREG];
     struct pollfd p[MAXREG];
@@ -242,6 +260,7 @@ int epoll_wait(int epfd, struct epoll_event *events, int maxevents, int timeout_
             events[got].data = r[i].ev.data;
             got++;
             if (r[i].ev.events & EPOLLONESHOT) disarm(epfd, r[i].fd);
+            if ((e & EPOLLIN) && r[i].fd < MAXFD && g_efd[r[i].fd]) collapse(r[i].fd);
         }
         if (got) return got;
         if (end >= 0 && now_ns() >= end) return 0;
@@ -252,6 +271,12 @@ int epoll_wait(int epfd, struct epoll_event *events, int maxevents, int timeout_
 /* ---- eventfd ---- */
 int eventfd(unsigned int initval, int flags) {
     int fd = selfsock(flags & EFD_NONBLOCK);
+    if (fd >= 0) {
+        int sz = 65536;
+        (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sz, sizeof sz);
+        (void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sz, sizeof sz);
+        g_efd[fd] = 1;
+    }
     if (fd >= 0 && initval) { uint64_t v = initval; (void)send(fd, &v, sizeof v, 0); }
     return fd;
 }

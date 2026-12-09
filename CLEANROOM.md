@@ -30,12 +30,22 @@ same terms as that project.
 | QNX SDP 8.0 headers and documentation | SDP 8.0 | QNX licence (headers are the public API) | `<pci/pci.h>` pci-server client API, `<sys/neutrino.h>` (`InterruptAttachEvent`, pulses, channels), `<sys/mman.h>` (`mmap_device_memory`), io-sock's FreeBSD-derived kernel headers (`sys/kthread.h`, `sys/sysctl.h`, `sys/mbuf.h`, `machine/bus.h`). |
 | rust-vmm vhost-device ([rust-vmm/vhost-device](https://github.com/rust-vmm/vhost-device)) | ff9c679 | Apache-2.0 OR BSD-3-Clause | The vhost-user CAN backend used in the demo. Its source was read to understand backend behaviour and to write `backend/patches/0001` (Tx echo fix) and `0002` (Rx buffer leak and EVENT_IDX spin fix). |
 | rust-vmm virtio-queue crate | 0.18.0 | Apache-2.0 OR BSD-3-Clause | Read to confirm that popping an available descriptor advances `next_avail` (basis of patch 0002). |
+| CANopenLinux + CANopenNode | CANopenLinux f1348d4, CANopenNode ef9ac3a | Apache-2.0 | Third-party application for the virtual-vehicle CI scenario (`scripts/ci-vehicle.sh`). Not vendored: `make -C compat/qnx fetch` clones the pinned commits and the build compiles them **unmodified**. Their sources were read only to learn which Linux APIs they call and how the stack reacts to errors (e.g. that a failed CAN send latches a TX error that only a communication reset clears). |
 | QEMU | 11.1.4 release tarball | GPL-2.0 | Run as a binary (`vhost-user-test-device-pci`); no QEMU source used. |
 | Linux kernel | 7.3.8 (kernel.org, sha256 checked) | GPL-2.0 | Run as the Linux peer guest binary only (see rule 1). |
 
 `tools/vcantool/vcantool.c` is written for this project against the SocketCAN
 socket API (`hw/socketcan.h` on QNX, `linux/can.h` UAPI on Linux); no code
 from can-utils or other CAN tools.
+
+`compat/qnx/` is a declared compatibility shim, original work under Apache-2.0,
+that lets the unmodified CANopenLinux tree build and run on QNX 8.0: Linux
+header names, `epoll`/`eventfd`/`timerfd` emulated on POSIX `poll()` and
+self-connected datagram sockets, and a `setsockopt` wrapper for two
+Linux-only options and io-sock's handling of a zero-length `CAN_RAW_FILTER`.
+It was written from the Linux man-page API descriptions and the QNX headers;
+no Linux kernel or glibc source was used. `scripts/vehicle_check.py` (the
+candump assertions and JUnit writer) is original work.
 
 ## Seen but not used
 
