@@ -406,10 +406,11 @@ The script writes JUnit XML that any CI system can read. Every case has a
 A control passes only if the check fails with the expected reason, so a check
 that always says PASS (or a capture that never ran) is caught. Run
 [`20261209T060805Z-vehicle`](results/20261209T060805Z-vehicle/summary.md)
-(repo `34014d2`, 13 of 13 passed). Only this run's logs are committed. Six
-earlier local runs of the same checks also passed (five on the previous
-commit, which differs only in how one number is printed), but their logs were
-not kept.
+(repo `34014d2`, 13 of 13 passed) is the one the table quotes. It was re-run
+after the review fixes (repo `5b1d53e`, fresh guest images, README steps 1-3
+as written): [`20261209T103940Z-vehicle`](results/20261209T103940Z-vehicle/summary.md),
+13 of 13 passed, with timings in the same range. Six earlier local runs also
+passed, but their logs were not kept.
 
 | Case | What is checked on the bus | Result | Negative control |
 |---|---|---|---|
