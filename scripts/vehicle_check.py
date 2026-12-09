@@ -6,7 +6,9 @@ The host bus (vcbus0) sees every frame either guest sends, so it is a neutral ob
 checks below use only its timestamps (`candump -ta -x`), never a guest's own report.
 
   vehicle_check.py nmt-start  DUMP NODE LIMIT_MS        NMT start -> heartbeat 0x05 within LIMIT_MS
-  vehicle_check.py hb-period  DUMP NODE MAX_GAP_MS      largest gap between heartbeats <= MAX_GAP_MS
+  vehicle_check.py hb-period  DUMP NODE MAX_GAP_MS T0 T1
+                              largest gap between heartbeats <= MAX_GAP_MS, counting the silence from
+                              capture start T0 to the first heartbeat and from the last one to T1
   vehicle_check.py hb-loss    DUMP NODE PEER HB_MS MARGIN_MS
                               peer heartbeat stops -> NODE sends EMCY 0x8130 within HB_MS+MARGIN_MS
                               of the peer's last heartbeat, and its heartbeat shows pre-operational
@@ -15,15 +17,21 @@ checks below use only its timestamps (`candump -ta -x`), never a guest's own rep
                               within MAX_RESUME_MS of its end; NODE is pre-operational after the
                               outage and operational again after the next NMT command
                               (start, reset node or reset communication)
-  vehicle_check.py sdo-rtt    DUMP NODE MAX_MS          every SDO request 0x600+NODE gets a reply
+  vehicle_check.py sdo-rtt    DUMP NODE MAX_MS COUNT    COUNT SDO requests 0x600+NODE, each answered by
                                                         0x580+NODE within MAX_MS
   vehicle_check.py junit      CASES_TSV OUT_XML         write JUnit XML from the case table
 
-Each check prints one line "PASS|FAIL <name>: <details>" and exits 0 (pass) or 1 (fail).
+Each check prints one line "PASS|FAIL <name>: <details>" and exits 0 (pass) or 1 (fail). A problem
+with the test itself (empty capture, broken precondition, bad arguments, any exception) prints
+"ERROR ..." and exits 2, so a negative control can never "fail as it must" by accident.
 """
 import sys
 import statistics
 from xml.sax.saxutils import escape, quoteattr
+
+
+class TestError(Exception):
+    pass
 
 
 def frames(path):
@@ -45,6 +53,8 @@ def frames(path):
                 out.append((float(ts), can_id, data))
             except (ValueError, StopIteration, IndexError):
                 continue
+    if not out:
+        raise TestError(f"no CAN frames in {path}: capture did not run")
     return out
 
 
@@ -63,26 +73,37 @@ def ms(x):
 
 def nmt_start(dump, node, limit_ms):
     fr = frames(dump)
-    nmt = [t for t, i, d in fr if i == 0 and len(d) == 2 and d[0] == 0x01]
+    h = hb(fr, node)
+    if not [1 for t, s in h if s == 0x7F]:
+        raise TestError(f"precondition: node {node} was not pre-operational at capture start")
+    if [1 for t, s in h if s == 0x05]:
+        pre = [t for t, i, d in fr if i == 0 and len(d) == 2 and d[0] == 0x01 and d[1] in (0, node)]
+        if not pre or min(t for t, s in h if s == 0x05) < pre[0]:
+            raise TestError(f"precondition: node {node} was operational before any NMT start to it")
+    nmt = [t for t, i, d in fr if i == 0 and len(d) == 2 and d[0] == 0x01 and d[1] in (0, node)]
     if not nmt:
-        done(False, "nmt-start", "no NMT start frame on the bus")
-    t0 = nmt[0]
-    op = [t for t, s in hb(fr, node) if t >= t0 and s == 0x05]
-    if not op:
         targets = sorted({d[1] for t, i, d in fr if i == 0 and len(d) == 2 and d[0] == 1})
-        done(False, "nmt-start", f"node {node} never reported operational (0x05) after NMT start to node(s) {targets}")
+        done(False, "nmt-start", f"node {node} never reported operational (0x05): NMT start went only to node(s) {targets}")
+    t0 = nmt[0]
+    op = [t for t, s in h if t >= t0 and s == 0x05]
+    if not op:
+        done(False, "nmt-start", f"node {node} never reported operational (0x05) after NMT start")
     lat = op[0] - t0
     done(lat * 1000 <= limit_ms, "nmt-start", f"NMT start -> heartbeat 0x05 in {ms(lat)} (limit {limit_ms} ms)")
 
 
-def hb_period(dump, node, max_gap_ms):
+def hb_period(dump, node, max_gap_ms, t0, t1):
+    if t1 - t0 < 1:
+        raise TestError(f"capture window {t1 - t0:.3f} s is too short")
     h = [t for t, s in hb(frames(dump), node)]
-    if len(h) < 3:
-        done(False, "hb-period", f"only {len(h)} heartbeats from node {node}")
+    if len(h) < 2:
+        done(False, "hb-period", f"only {len(h)} heartbeats from node {node} in {t1 - t0:.1f} s: gap {ms(t1 - t0)} or more")
     gaps = [b - a for a, b in zip(h, h[1:])]
-    big = max(gaps)
+    edges = [h[0] - t0, t1 - h[-1]]          # silence at either end of the capture counts too
+    big = max(gaps + edges)
     done(big * 1000 <= max_gap_ms, "hb-period",
-         f"{len(h)} heartbeats, gap median {ms(statistics.median(gaps))}, max {ms(big)} (limit {max_gap_ms} ms)")
+         f"{len(h)} heartbeats in {t1 - t0:.1f} s, gap median {ms(statistics.median(gaps))}, "
+         f"max {ms(big)} including capture edges (limit {max_gap_ms} ms)")
 
 
 def hb_loss(dump, node, peer, hb_ms, margin_ms):
@@ -96,6 +117,9 @@ def hb_loss(dump, node, peer, hb_ms, margin_ms):
         done(False, "hb-loss", f"no heartbeat from node {peer} before the EMCY")
     tl = before[-1]
     react = te - tl
+    if react < 0.9 * hb_ms / 1000:
+        done(False, "hb-loss", f"EMCY 0x8130 came {ms(react)} after the last node-{peer} heartbeat, before the "
+                               f"{hb_ms} ms consumer time ran out: not a heartbeat-loss reaction")
     preop = [t for t, s in hb(fr, node) if t >= te and s == 0x7F]
     safe = preop and preop[0] - te <= 0.2
     limit = (hb_ms + margin_ms) / 1000
@@ -107,6 +131,8 @@ def hb_loss(dump, node, peer, hb_ms, margin_ms):
 
 
 def recovery(dump, node, out_start, out_end, max_resume_ms):
+    if out_end - out_start < 0.5:
+        raise TestError(f"outage window {out_end - out_start:.3f} s is too short: link change did not happen")
     fr = frames(dump)
     h = hb(fr, node)
     inside = [t for t, s in h if out_start + 0.05 < t < out_end]
@@ -118,8 +144,9 @@ def recovery(dump, node, out_start, out_end, max_resume_ms):
     resume = after[0][0] - out_end
     if resume * 1000 > max_resume_ms:
         done(False, "recovery", f"heartbeats resumed {ms(resume)} after the outage (limit {max_resume_ms} ms)")
-    preop = [t for t, s in after if s == 0x7F]
     nmt = [(t, d[0]) for t, i, d in fr if i == 0 and len(d) == 2 and d[0] in (0x01, 0x81, 0x82) and d[1] in (0, node) and t >= out_end]
+    tn = nmt[0][0] if nmt else float("inf")
+    preop = [t for t, s in after if s == 0x7F and t < tn]     # safe state reached before any NMT command
     if not preop:
         done(False, "recovery", "node did not report pre-operational (safe state) after the outage")
     if not nmt:
@@ -135,7 +162,7 @@ def recovery(dump, node, out_start, out_end, max_resume_ms):
                            + f"operational {ms(op[0] - tn)} after {name}")
 
 
-def sdo_rtt(dump, node, max_ms):
+def sdo_rtt(dump, node, max_ms, count):
     fr = frames(dump)
     rtts, pend, lost = [], None, 0
     for t, i, d in fr:
@@ -151,8 +178,8 @@ def sdo_rtt(dump, node, max_ms):
     if not rtts:
         done(False, "sdo-rtt", "no SDO request/response pairs")
     big = max(rtts)
-    done(lost == 0 and big * 1000 <= max_ms, "sdo-rtt",
-         f"{len(rtts)} SDO round trips, median {ms(statistics.median(rtts))}, max {ms(big)} (limit {max_ms} ms), unanswered {lost}")
+    done(lost == 0 and len(rtts) == count and big * 1000 <= max_ms, "sdo-rtt",
+         f"{len(rtts)} SDO round trips (expected {count}), median {ms(statistics.median(rtts))}, max {ms(big)} (limit {max_ms} ms), unanswered {lost}")
 
 
 def junit(tsv, out):
@@ -178,6 +205,17 @@ def junit(tsv, out):
 
 
 def main(a):
+    try:
+        run(a)
+    except TestError as e:
+        print(f"ERROR {a[0]}: {e}")
+        sys.exit(2)
+    except Exception as e:                       # a bug or bad input must never count as a FAIL
+        print(f"ERROR {a[0] if a else ''}: {type(e).__name__}: {e}".replace("\n", " "))
+        sys.exit(2)
+
+
+def run(a):
     if len(a) < 2:
         print(__doc__)
         sys.exit(2)
@@ -185,13 +223,13 @@ def main(a):
     if c == "nmt-start":
         nmt_start(a[1], int(a[2]), float(a[3]))
     elif c == "hb-period":
-        hb_period(a[1], int(a[2]), float(a[3]))
+        hb_period(a[1], int(a[2]), float(a[3]), float(a[4]), float(a[5]))
     elif c == "hb-loss":
         hb_loss(a[1], int(a[2]), int(a[3]), float(a[4]), float(a[5]))
     elif c == "recovery":
         recovery(a[1], int(a[2]), float(a[3]), float(a[4]), float(a[5]))
     elif c == "sdo-rtt":
-        sdo_rtt(a[1], int(a[2]), float(a[3]))
+        sdo_rtt(a[1], int(a[2]), float(a[3]), int(a[4]))
     elif c == "junit":
         junit(a[1], a[2])
     else:

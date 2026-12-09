@@ -53,9 +53,9 @@ check() { python3 scripts/vehicle_check.py "$@"; }
 now() { date +%s.%N; }
 setup_fail() { log "SETUP: $*"; exit 2; }
 
-CAP=""
-cap_start() { candump -ta -x "$BUS" > "$OUT/candump-$1.log" 2>&1 & CAP=$!; sleep 0.3; }
-cap_stop() { sleep 0.3; [ -n "$CAP" ] && kill "$CAP" 2>/dev/null; wait "$CAP" 2>/dev/null; CAP=""; }
+CAP=""; T0=0; T1=0   # T0/T1: host time when the capture was surely running (same clock as candump -ta)
+cap_start() { candump -ta -x "$BUS" > "$OUT/candump-$1.log" 2>&1 & CAP=$!; sleep 0.3; T0=$(now); }
+cap_stop() { T1=$(now); sleep 0.3; [ -n "$CAP" ] && kill "$CAP" 2>/dev/null; wait "$CAP" 2>/dev/null; CAP=""; }
 cleanup() {
 	cap_stop
 	qnx 'for p in $(cat /tmp/vehicle-hogs.pids 2>/dev/null); do kill $p; done; rm -f /tmp/vehicle-hogs.pids; slay -f canopend' >/dev/null 2>&1 || true
@@ -65,12 +65,14 @@ trap cleanup EXIT
 
 # record NAME VERDICT START_TIME MESSAGE
 record() { local s; s=$(echo "$(now) - $3" | bc); printf '%s\t%s\t%.3f\t%s\n' "$1" "$2" "$s" "$4" >> "$CASES"; log "$2 $1: $4"; }
-# expect_pass NAME START CMD...: the check must pass. expect_fail: a negative control, must fail.
-expect_pass() { local n=$1 t=$2 o; shift 2; o=$("$@" 2>&1); local rc=$?; printf '    %s\n' "$o" >> "$LOG"
-	if [ $rc = 0 ]; then record "$n" PASS "$t" "$o"; else record "$n" FAIL "$t" "$o"; fi; }
-expect_fail() { local n=$1 t=$2 o; shift 2; o=$("$@" 2>&1); local rc=$?; printf '    %s\n' "$o" >> "$LOG"
-	if [ $rc = 1 ]; then record "$n" PASS "$t" "check failed as it must: $o"
-	else record "$n" FAIL "$t" "negative control did not fail: $o"; fi; }
+# expect_pass NAME START CMD...: the check must pass (exit 0).
+# expect_fail NAME START REASON CMD...: a negative control. The check must fail (exit 1, not 2 =
+# test error) and its message must contain REASON, so it cannot pass by failing for another reason.
+expect_pass() { local n=$1 t=$2 o; shift 2; o=$("$@" 2>&1 | tr '\n\t' '  '); local rc=${PIPESTATUS[0]}; printf '    %s\n' "$o" >> "$LOG"
+	if [ "$rc" = 0 ]; then record "$n" PASS "$t" "$o"; else record "$n" FAIL "$t" "$o"; fi; }
+expect_fail() { local n=$1 t=$2 why=$3 o; shift 3; o=$("$@" 2>&1 | tr '\n\t' '  '); local rc=${PIPESTATUS[0]}; printf '    %s\n' "$o" >> "$LOG"
+	if [ "$rc" = 1 ] && [[ $o == *"$why"* ]]; then record "$n" PASS "$t" "check failed as it must: $o"
+	else record "$n" FAIL "$t" "negative control did not fail as expected (rc $rc, wanted \"$why\"): $o"; fi; }
 
 ecu_start() {  # ecu_start PRIO [RT_PRIO]: (re)start the ECU on QNX
 	local rt=${2:+-p $2}
@@ -135,11 +137,11 @@ log "--- case nmt-start"
 co "$ECU preop" >/dev/null; wait_state 7F || log "warning: ECU not pre-operational"
 t=$(now); cap_start nmt-start-control
 co "5 start" >/dev/null; sleep 0.5
-cap_stop; expect_fail nmt-start.negative-control "$t" check nmt-start "$OUT/candump-nmt-start-control.log" $ECU 150
+cap_stop; expect_fail nmt-start.negative-control "$t" "NMT start went only to node(s) [5]" check nmt-start "$OUT/candump-nmt-start-control.log" $ECU 150
 t=$(now); cap_start nmt-start
 co "$ECU start" >/dev/null; sleep 3
 cap_stop; expect_pass nmt-start "$t" check nmt-start "$OUT/candump-nmt-start.log" $ECU 150
-expect_pass nmt-start.hb-period "$t" check hb-period "$OUT/candump-nmt-start.log" $ECU 150
+expect_pass nmt-start.hb-period "$t" check hb-period "$OUT/candump-nmt-start.log" $ECU 150 "$T0" "$T1"
 
 # --- 2. SDO round trip ------------------------------------------------------------------------
 log "--- case sdo"
@@ -153,7 +155,7 @@ co "$ECU w 0x1006 0 u32 0" >/dev/null
 cap_stop
 if [ $bad = 0 ]; then record sdo.values PASS "$t" "10 random values written to 0x1006 and read back equal"
 else record sdo.values FAIL "$t" "$bad of 20 SDO transfers failed or mismatched"; fi
-expect_pass sdo.rtt "$t" check sdo-rtt "$OUT/candump-sdo.log" $ECU 100
+expect_pass sdo.rtt "$t" check sdo-rtt "$OUT/candump-sdo.log" $ECU 100 21   # 10 writes + 10 reads + reset
 t=$(now)
 r=$(co "$ECU w 0x1000 0 u32 0x12345678")
 case $r in *0x06010002*) record sdo.negative-control PASS "$t" "write to read-only 0x1000 refused as it must: $r" ;;
@@ -163,7 +165,7 @@ case $r in *0x06010002*) record sdo.negative-control PASS "$t" "write to read-on
 log "--- case hb-loss"
 t=$(now); cap_start hb-loss-control
 sleep 1.2
-cap_stop; expect_fail hb-loss.negative-control "$t" check hb-loss "$OUT/candump-hb-loss-control.log" $ECU $TESTER $CONSUMER_MS 100
+cap_stop; expect_fail hb-loss.negative-control "$t" "no EMCY 0x8130" check hb-loss "$OUT/candump-hb-loss-control.log" $ECU $TESTER $CONSUMER_MS 100
 t=$(now); cap_start hb-loss
 co "$TESTER w 0x1017 0 u16 0" >/dev/null; sleep 1.2
 cap_stop; expect_pass hb-loss "$t" check hb-loss "$OUT/candump-hb-loss.log" $ECU $TESTER $CONSUMER_MS 100
@@ -174,7 +176,7 @@ co "$TESTER w 0x1017 0 u16 $HB_MS" >/dev/null; sleep 0.5; co "$ECU start" >/dev/
 recovery_run() {
 	cap_start "$1"
 	local a b
-	a=$(now); qnx 'ifconfig can0 down; sleep 2; ifconfig can0 up'; b=$(now)
+	a=$(now); qnx 'ifconfig can0 down && sleep 2 && ifconfig can0 up' || log "warning: link down/up command failed"; b=$(now)
 	sleep 1
 	[ "$2" = 1 ] && co "$ECU reset comm" >/dev/null
 	sleep 1
@@ -184,7 +186,7 @@ recovery_run() {
 }
 log "--- case recovery"
 t=$(now); w=$(recovery_run recovery-control 0)
-expect_fail recovery.negative-control "$t" check recovery "$OUT/candump-recovery-control.log" $ECU $w 1000
+expect_fail recovery.negative-control "$t" "no NMT command was sent" check recovery "$OUT/candump-recovery-control.log" $ECU $w 1000
 co "$ECU reset comm" >/dev/null; wait_state 05 || log "warning: ECU not operational after recovery control"
 t=$(now); w=$(recovery_run recovery 1)
 expect_pass recovery "$t" check recovery "$OUT/candump-recovery.log" $ECU $w 1000
@@ -201,20 +203,26 @@ load_run() {
 		echo "\$pids" > /tmp/vehicle-hogs.pids
 		echo "load: $NCPU busy loops at prio $LOAD_PRIO:\$pids"
 		sleep 5
+		n=0; for p in \$pids; do kill -0 \$p 2>/dev/null && n=\$((n + 1)); done
+		echo "load: \$n busy loops still running at the end"
 		kill \$pids; rm -f /tmp/vehicle-hogs.pids
 	EOF
 	cap_stop
+	grep -q "load: $NCPU busy loops still running" "$LOG" || log "warning: not all busy loops ran for the whole window"
+	sleep 0.5
+	local left; left=$(qnx "pidin arg | grep -c 'while :; do'" | tr -d '\r')
+	[ "${left:-0}" -le 1 ] || log "warning: $((left - 1)) busy loops may be left behind on QNX (pidin arg)"
 }
 log "--- case rt-load"
 t=$(now); load_run rt-load "$ECU_PRIO_OK"
-expect_pass rt-load "$t" check hb-period "$OUT/candump-rt-load.log" $ECU 150
+expect_pass rt-load "$t" check hb-period "$OUT/candump-rt-load.log" $ECU 150 "$T0" "$T1"
 t=$(now); load_run rt-load-control "$ECU_PRIO_BAD"
-expect_fail rt-load.negative-control "$t" check hb-period "$OUT/candump-rt-load-control.log" $ECU 150
+expect_fail rt-load.negative-control "$t" "FAIL hb-period" check hb-period "$OUT/candump-rt-load-control.log" $ECU 150 "$T0" "$T1"
 
 # --- report -----------------------------------------------------------------------------------
 qnx 'slay -f canopend; sleep 0.3; cat /tmp/ecu.log' > "$OUT/ecu-qnx.log" 2>&1
 lnx 'cat /tmp/tester.log' > "$OUT/tester-linux.log" 2>&1
-check junit "$CASES" "$OUT/junit.xml" | tee -a "$LOG"
+check junit "$CASES" "$OUT/junit.xml" | tee -a "$LOG"; [ "${PIPESTATUS[0]}" = 0 ] || setup_fail "junit.xml not written"
 nfail=$(awk -F'\t' '$2 != "PASS"' "$CASES" | wc -l)
 {
 	echo "# Virtual-vehicle CI run"
