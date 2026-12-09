@@ -144,23 +144,24 @@ def recovery(dump, node, out_start, out_end, max_resume_ms):
         done(False, "recovery", f"{len(inside)} heartbeats inside the outage: the node was not off the bus")
     if not after:
         done(False, "recovery", "heartbeats did not resume after the outage")
-    resume = max(0.0, after[0][0] - out_end)
+    resume = after[0][0] - out_end          # negative: heartbeat seen before the UP marker arrived
+    rtxt = f"{ms(resume)} after" if resume >= 0 else f"{ms(-resume)} before"
     if resume * 1000 > max_resume_ms:
-        done(False, "recovery", f"heartbeats resumed {ms(resume)} after the outage (limit {max_resume_ms} ms)")
+        done(False, "recovery", f"heartbeats resumed {rtxt} the link-up marker (limit {max_resume_ms} ms)")
     nmt = [(t, d[0]) for t, i, d in fr if i == 0 and len(d) == 2 and d[0] in (0x01, 0x81, 0x82) and d[1] in (0, node) and t >= edge]
     tn = nmt[0][0] if nmt else float("inf")
     preop = [t for t, s in after if s == 0x7F and t < tn]     # safe state reached before any NMT command
     if not preop:
         done(False, "recovery", "node did not report pre-operational (safe state) after the outage")
     if not nmt:
-        done(False, "recovery", f"resumed in {ms(resume)}, safe state 0x7F, but no NMT command was sent: node stays pre-operational")
+        done(False, "recovery", f"resumed {rtxt} the link-up marker, safe state 0x7F, but no NMT command was sent: node stays pre-operational")
     tn, cmd = nmt[0]
     name = {0x01: "NMT start", 0x81: "NMT reset node", 0x82: "NMT reset communication"}[cmd]
     boot = [t for t, s in after if s == 0x00 and t >= tn]
     op = [t for t, s in after if s == 0x05 and t >= tn]
     if not op:
         done(False, "recovery", f"node not operational after {name}")
-    done(True, "recovery", f"off the bus for the whole outage; heartbeats resumed {ms(resume)} after link-up in safe state 0x7F; "
+    done(True, "recovery", f"off the bus for the whole outage; heartbeats resumed {rtxt} the link-up marker in safe state 0x7F; "
                            + (f"boot-up {ms(boot[0] - tn)} and " if boot else "")
                            + f"operational {ms(op[0] - tn)} after {name}")
 
