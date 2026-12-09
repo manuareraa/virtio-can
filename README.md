@@ -26,6 +26,12 @@ both directions.
     p50 430 µs / p99 685 µs, because the driver's interrupt thread runs at a
     higher, run-time-settable priority
     ([`results/20261206T145521Z-rtload`](results/20261206T145521Z-rtload/summary.md)).
+- **Why VIRTIO, not an emulated CAN chip:** QEMU can emulate real CAN
+  controllers, but only QEMU has them. VIRTIO is the interface hypervisors and
+  cloud VMs give their guests, so the same driver works wherever a VIRTIO CAN
+  device is offered. It plugs into io-sock's SocketCAN, so application code is
+  the same on QNX and Linux: our test tool `vcantool` is one C file built for
+  both.
 - **Who it is for:** a team that wants to CI-test a QNX ECU image against a
   virtual vehicle bus: boot the image in QEMU, drive it with recorded or
   simulated CAN traffic from Linux, and check what it sends back. No hardware,
@@ -394,6 +400,19 @@ Details are in [`docs/upstream-notes.md`](docs/upstream-notes.md).
     on both PRs on 2026-12-07.
   - Behaviour notes N1–N5, such as Rx always writing 80 bytes and Tx failure
     setting bus-off with no notification.
+
+## Prior art
+
+Other QNX hackathon entries also put CAN on QNX in QEMU, from what their public
+pages say [checked 2026-12-09]. `qnx-ctucanfd` drives QEMU's emulated CTU CAN
+FD controller with a `libcan` driver and also puts QNX and Linux on one
+virtual bus. `qvcan` is a virtual CAN resource manager inside one QNX system.
+This project targets the VIRTIO 1.4 CAN device instead (the standard
+hypervisor interface, not one emulated chip) and plugs into io-sock's
+SocketCAN, so standard SocketCAN code runs unchanged. We found no other public
+QNX 8 VIRTIO CAN driver. On Linux, the kernel's `virtio_can` driver and
+rust-vmm's `vhost-device-can` backend come first; we use the backend and run
+the Linux driver only as the peer VM (see `CLEANROOM.md`).
 
 ## How this differs from Phoenix CAN
 
