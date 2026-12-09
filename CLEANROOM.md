@@ -39,10 +39,11 @@ socket API (`hw/socketcan.h` on QNX, `linux/can.h` UAPI on Linux); no code
 from can-utils or other CAN tools.
 
 `compat/qnx/` is a declared compatibility shim, original work under Apache-2.0,
-that lets the unmodified CANopenLinux tree build and run on QNX 8.0: Linux
-header names, `epoll`/`eventfd`/`timerfd` emulated on POSIX `poll()` and
-self-connected datagram sockets, and a `setsockopt` wrapper for two
-Linux-only options and io-sock's handling of a zero-length `CAN_RAW_FILTER`.
+that lets the CANopenLinux tree build and run on QNX 8.0 with its source
+unchanged (the QNX build force-includes `qnx_compat.h`): Linux header names,
+`epoll`/`eventfd`/`timerfd` emulated on POSIX `poll()` and self-connected
+datagram sockets, and a `setsockopt` wrapper that ignores `SO_RXQ_OVFL` and
+`SO_TIMESTAMPING` with a warning and skips a zero-length `CAN_RAW_FILTER`.
 It was written from the Linux man-page API descriptions and the QNX headers;
 no Linux kernel or glibc source was used. `scripts/vehicle_check.py` (the
 bus-capture assertions and JUnit writer) and `scripts/cancap.py` (a
@@ -55,10 +56,10 @@ and the SocketCAN socket API) are original work.
   to check for prior art. It provides a virtio-gpio resource manager and
   virtio-pci/mmio helpers for QNX; it has no CAN device. No code taken.
 
-## How the platform finding was made
+## How the pci-server design choice was made
 
-The finding that io-sock's `mods-pci.so` did not offer the VIRTIO CAN PCI
-function to `DRIVER_MODULE(..., pci, ...)` drivers (see the README) is
-observed behaviour: the driver's probe was never called for the VIRTIO CAN
-function while `pci-tool` listed it. No QNX code was copied; the driver works
-around it with the public pci-server API.
+The driver's first version registered as a `DRIVER_MODULE(..., pci, ...)`
+driver; in our setup its probe was not called for the VIRTIO CAN function
+(see the README). This was observed behaviour only, and no QNX code was read
+or copied to make the choice. The driver uses the public pci-server API
+instead.

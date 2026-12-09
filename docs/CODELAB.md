@@ -1,3 +1,20 @@
+id: virtio-can-qemu-ci
+title: Test a QNX 8.0 image against a virtual CAN bus in QEMU
+summary: Boot a QNX 8.0 VM with a VIRTIO CAN device and a SocketCAN can0, share one virtual CAN bus with a Linux VM and the host, and finish with a pass/fail check a CI job can run.
+categories: Automotive & Mobility, Drivers & Hardware
+tags: intermediate
+platforms: QEMU, Ubuntu
+published: 2026-12-15
+featured: false
+status: draft
+authors: virtio-can authors
+feedback_link: https://github.com/qnx/codelabs/issues
+
+<!--
+Metadata in the qnx/codelabs format (markdown/markdown-template.md). In that repository this file
+would live at markdown/virtio-can-qemu-ci/virtio-can-qemu-ci.md, matching the id.
+-->
+
 # Test a QNX 8.0 image against a virtual CAN bus in QEMU
 
 - **Summary:** boot a QNX 8.0 virtual machine with a standard SocketCAN `can0`,
@@ -152,6 +169,10 @@ qnx() { ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ~/
 scripts/run-qnx-guest.sh status
 ```
 
+```bash
+scripts/run-linux-guest.sh status
+```
+
 ## 6. Check that the driver attached on QNX
 
 Duration: 5:00
@@ -265,8 +286,11 @@ scripts/run-linux-guest.sh sh 'setsid vcantool can0 check -n 100000 -i 210 -t 5 
 qnx 'vcantool can0 flood -n 100000 -i 210'
 ```
 
+The checker stops 5 seconds after the last frame (`-t 5`), so wait a few
+seconds before reading its result:
+
 ```bash
-scripts/run-linux-guest.sh sh 'sleep 2; cat /tmp/c.txt'
+scripts/run-linux-guest.sh sh 'sleep 7; cat /tmp/c.txt'
 ```
 
 You want `lost 0 reordered 0 duplicates 0 corrupt 0`. Then look at the driver

@@ -167,6 +167,7 @@ pass with the patch.
   whether or not `VIRTIO_CAN_F_LATE_TX_ACK` is negotiated. The backend does
   not offer that feature, so this is consistent, but it lets a guest send far
   faster than any receiver can take frames. We measured 235,914 frames/s
-  offered from Linux.
+  offered from Linux (run `20261206T140455Z`, row `limit-linux-to-qnx-unpaced`
+  in [`results/20261206T140455Z/summary.md`](../results/20261206T140455Z/summary.md)).
 - **N5. START/STOP do not change the host interface state.** The controller
   mode is tracked only inside the backend.

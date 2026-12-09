@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-# Build an UNMODIFIED CANopenLinux + CANopenNode tree (canopend) for QNX 8.0, plus the same tree for
-# Linux as the tester. The only QNX-specific code is this directory (compat/qnx).
+# Build CANopenLinux + CANopenNode (canopend) for QNX 8.0 with their source unchanged, plus the same
+# tree for Linux as the tester. The only QNX-specific code is this directory (compat/qnx): the QNX
+# build force-includes include/qnx_compat.h and links qnx_compat.c.
 #   make CO_SRC=<CANopenLinux checkout> OUT=<build dir> [fetch] [qnx] [linux]
 # `make fetch` clones the exact upstream commits the committed results were made with.
 CO_SRC ?= $(HOME)/vc-build/vehicle/src/CANopenLinux

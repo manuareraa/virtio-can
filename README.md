@@ -22,20 +22,23 @@ both directions.
   - QNX ↔ Linux round trip: p50 384–426 µs, p99 594–943 µs over 40,000 echoes,
     0 lost.
   - The driver dropped no frames (`rx_dropped 0`, `tx_queue_full 0`).
-  - With every QNX CPU busy at application priority, the round trip stays at
-    p50 430 µs / p99 685 µs, because the driver's interrupt thread runs at a
-    higher, run-time-settable priority
+  - With every QNX CPU busy at application priority 10 and the driver's
+    interrupt thread at priority 21 (settable at run time), the round trip is
+    p50 430 µs / p99 685 µs (idle: 459 / 666 µs)
     ([`results/20261206T145521Z-rtload`](results/20261206T145521Z-rtload/summary.md)).
-- **Real ECU software on top, in CI:** an unmodified third-party CANopen stack
-  (CANopenNode, Apache-2.0) runs as an ECU on QNX and is tested from a Linux
+- **Real ECU software on top, in CI:** a third-party CANopen stack
+  (CANopenNode, Apache-2.0; source unchanged, built with our declared compat
+  shim) runs as an ECU on QNX and is tested from a Linux
   VM by `scripts/ci-vehicle.sh`: NMT start, SDO, heartbeat-loss reaction,
   link-loss recovery and a priority plan under load, 5 cases, each with a
   negative control, JUnit output
   ([`results/20261209T060805Z-vehicle`](results/20261209T060805Z-vehicle/summary.md)).
-- **Why VIRTIO, not an emulated CAN chip:** QEMU can emulate real CAN
-  controllers, but only QEMU has them. VIRTIO is the interface hypervisors and
-  cloud VMs give their guests, so the same driver works wherever a VIRTIO CAN
-  device is offered. It plugs into io-sock's SocketCAN, so application code is
+- **Why VIRTIO, not an emulated CAN chip:** VIRTIO is the standard
+  paravirtual device interface, and CAN is a device type in VIRTIO 1.4. A
+  driver written to the spec, not to one emulated controller, works with any
+  conforming VIRTIO CAN device. Today a guest gets one through rust-vmm's
+  `vhost-device-can` backend and QEMU's vhost-user device (what we use); a
+  QNX Hypervisor device is designed but not built. The driver plugs into io-sock's SocketCAN, so application code is
   the same on QNX and Linux: our test tool `vcantool` is one C file built for
   both.
 - **Who it is for:** a team that wants to CI-test a QNX ECU image against a
@@ -48,8 +51,8 @@ both directions.
 | Criterion | What to look at | Where |
 |---|---|---|
 | Technological implementation | Clean-room VIRTIO 1.4 CAN driver inside io-sock: split virtqueues, feature negotiation, CAN FD, bus-off, a fixed-priority interrupt thread; 4 × 1M frames, 0 lost, 0 reordered | `driver/can-virtio/`, [Results](#results) |
-| Design (a product) | One script sets up the host bus, scripts build both guest images, a metrics script writes raw logs and a pass/fail summary a CI job can use; a virtual-vehicle CI suite with JUnit output and a negative control per case; a 10-step codelab | `scripts/`, [Virtual vehicle](#virtual-vehicle-an-unmodified-canopen-stack-on-qnx-in-ci), [`docs/CODELAB.md`](docs/CODELAB.md) |
-| Impact, and why a real-time OS | CI tests of QNX ECU code with no CAN hardware: an unmodified CANopen ECU stack on QNX passes 5 bus-level cases; with every CPU busy, CAN latency stays at its idle level while the driver's interrupt thread is above the load, and a wrong ECU priority plan fails the CI run | [Virtual vehicle](#virtual-vehicle-an-unmodified-canopen-stack-on-qnx-in-ci), [Real-time behaviour](#real-time-behaviour-round-trip-under-full-cpu-load) |
+| Design (a product) | One script sets up the host bus, scripts build both guest images, a metrics script writes raw logs and a pass/fail summary a CI job can use; a virtual-vehicle CI suite with JUnit output and a negative control per case; a 10-step codelab | `scripts/`, [Virtual vehicle](#virtual-vehicle-a-third-party-canopen-stack-on-qnx-in-ci), [`docs/CODELAB.md`](docs/CODELAB.md) |
+| Impact, and why a real-time OS | CI tests of QNX ECU code with no CAN hardware: a third-party CANopen ECU stack (source unchanged) on QNX passes 5 bus-level cases; with every CPU busy at priority 10 and the driver's interrupt thread at 21, round-trip p50/p99 stay near idle; a wrong ECU priority plan fails the CI run | [Virtual vehicle](#virtual-vehicle-a-third-party-canopen-stack-on-qnx-in-ci), [Real-time behaviour](#real-time-behaviour-round-trip-under-full-cpu-load) |
 | Innovation and AI | No other public QNX 8 VIRTIO CAN driver found; 7 spec defects written up; written with Claude under clean-room rules | [Defects found](#specification-and-backend-defects-found), [`CLEANROOM.md`](CLEANROOM.md) |
 | QNX evidence | pci-server, `InterruptAttachEvent` pulses, io-sock module, qnx/socketcan board API, `mkqnximage` | [QNX evidence](#qnx-evidence) |
 
@@ -113,19 +116,15 @@ Design points:
 - **Up to 8 functions:** each VIRTIO CAN PCI function becomes `can0`, `can1`,
   and so on.
 
-### Platform finding: io-sock PCI drivers and non-network functions
+### Design choice: attaching through pci-server
 
-The first version of the driver was a normal io-sock PCI driver
-(`DRIVER_MODULE(..., pci, ...)`). Its probe was never called, although
-`pci-tool` listed the VIRTIO CAN function (class 0x07/0x80). In other
-words, io-sock's PCI bus module (`mods-pci.so`) did not offer that function
-to our driver. We tested only this one device; our reading is that io-sock's
-PCI attachment is meant for network drivers, but we did not confirm that or
-test other device classes. So `devs-can-virtio.so` finds and owns its function
-through the public pci-server API, as a QNX resource-manager driver does, and
-loads as a pseudo-device module (`SI_SUB_PSEUDO`, like the Apache-2.0
-`can-dummy` board). Anyone writing a PCI CAN driver for io-sock may run into
-the same thing, and this approach avoids it.
+The first version of the driver registered as an io-sock PCI driver
+(`DRIVER_MODULE(..., pci, ...)`). In our setup its probe was not called for
+the VIRTIO CAN function (class 0x07/0x80), which `pci-tool` listed. We did
+not investigate further. `devs-can-virtio.so` instead finds and owns its
+function through the public pci-server API, as a QNX resource-manager driver
+does, and loads as a pseudo-device module (`SI_SUB_PSEUDO`, like the
+Apache-2.0 `can-dummy` board).
 
 ## QNX evidence
 
@@ -170,6 +169,20 @@ log every step to `~/vc-build/logs/`.
   host has the base `com.qnx.qnx800` package and
   `com.qnx.qnx800.quickstart.qemu`. The CAN stack is built from
   [qnx/socketcan](https://github.com/qnx/socketcan), not from a QNX package.
+
+**Build only the driver** (if you already have a QNX target with io-sock and
+`mods-can.so` from qnx/socketcan):
+
+```bash
+source ~/qnx800/qnxsdp-env.sh            # or wherever your SDP 8.0 is installed
+git clone https://github.com/qnx/socketcan ~/vc-src/socketcan
+git -C ~/vc-src/socketcan checkout 6e86ea4
+make -C driver/can-virtio SOCKETCAN_DIR=$HOME/vc-src/socketcan
+```
+
+The x86_64 module is
+`driver/can-virtio/nto/x86_64/dll/devs-can-virtio.so`; load it with
+`io-sock -m mods-can.so -d /path/to/devs-can-virtio.so`.
 
 **1. Host pieces (one time, safe to re-run)**
 
@@ -305,9 +318,11 @@ way, plus the 47,037 limit-run frames described below.
 soon as the backend writes it to the host socket, so it can offer 220,781
 frames/s. In that 100,000-frame burst toward QNX, 47,037 frames reached the
 driver and 22,743 reached the application. The driver passed on every frame
-it received (`rx_dropped` 0). The other 52,963 never reached it: the backend
-had no free Rx buffer to put them in (the driver keeps 64 posted) and they
-were lost on the host side. The gap between 47,037 and 22,743 is the
+it received (`rx_dropped` 0). The other 52,963 never reached it. This is
+consistent with the backend running out of posted Rx buffers (the driver
+keeps 64 posted) and dropping frames on the host side; compare rust-vmm
+`vhost-device` issue #923 and PR #924 (Rx buffer handling). We did not instrument the
+backend to confirm it. The gap between 47,037 and 22,743 is the
 application's socket buffer overflowing. More Rx buffers would move the
 limit, not remove it: CAN has no flow control, so a real bus behaves the same
 way, and a receiver that falls behind loses frames.
@@ -330,38 +345,61 @@ pinger at priority 30, and sets the driver's interrupt thread priority with
 
 What it shows:
 
-- **Above the load (the default):** the round trip is the same as on an idle
-  system. QNX's priority scheduler runs the interrupt thread as soon as the
-  pulse arrives, whatever the application threads are doing.
+- **Above the load (the default):** interrupt thread at 21, load at 10.
+  p50 and p99 are close to idle (430 vs 459 µs, 685 vs 666 µs). The tail is
+  longer: p99.9 2,048 vs 1,136 µs, max 2,214 vs 1,245 µs.
 - **Equal:** the interrupt thread shares the CPUs round-robin with the load,
   so each frame waits for a timeslice: p50 rises about ninefold, to about
   4 ms.
-- **Below:** the interrupt thread never runs while the load does, and every
-  frame times out. After the load stops, the bus works again (the next run
+- **Below:** interrupt thread at 9, load at 10. 20 of 20 pings got no reply
+  while the load ran. After the load stops, the bus works again (the next run
   of `scripts/ci-check.sh` passed).
 
-So the driver's latency is set by one number the system integrator controls,
-which is how a QNX system is meant to be configured. The guest runs under
+So in these runs the driver's round trip under load depended on one setting,
+`hw.vtcan.N.irq_prio`, relative to the load's priority. The guest runs under
 QEMU/KVM on a general-purpose host, so these figures show the scheduling
 behaviour inside the guest, not hard real-time guarantees for the whole
 system.
 
-## Virtual vehicle: an unmodified CANopen stack on QNX in CI
+## Virtual vehicle: a third-party CANopen stack on QNX in CI
 
 The driver is only useful if real ECU software runs on top of it. So we took
 a third-party SocketCAN application we did not write, the CANopen stack
 [CANopenNode](https://github.com/CANopenNode/CANopenNode) with its Linux
 front end [CANopenLinux](https://github.com/CANopenNode/CANopenLinux)
-(Apache-2.0), and built it for QNX 8.0 with `qcc`, **without changing a line
-of its source**. It runs as an ECU (CANopen node 4) in the QNX guest. A Linux
+(Apache-2.0), and built it for QNX 8.0 with `qcc` with **its source
+unchanged**: the QNX build force-includes our declared compat header (see
+"The shim" below). It runs as an ECU (CANopen node 4) in the QNX guest. A Linux
 VM runs the same stack as the tester (node 1) and drives it with `cocomm`.
 The host captures the bus, so every verdict comes from frames on the wire,
 not from either side's own logs.
 
-```bash
-make -C compat/qnx CO_SRC=<checkout> OUT=<build dir> fetch all   # pinned upstream revisions, built unmodified
-scripts/ci-vehicle.sh               # results/<UTC time>-vehicle/: junit.xml, summary.md, raw logs
-```
+How to run it (after steps 1–3 of "Build and run" above):
+
+1. Build the stack for both sides. `fetch` clones the pinned upstream
+   revisions (CANopenLinux `f1348d4`, CANopenNode `ef9ac3a`) and prints
+   their `git status`; the source stays unchanged.
+
+   ```bash
+   source ~/qnx800/qnxsdp-env.sh
+   make -C compat/qnx CO_SRC=~/vc-build/vehicle/src/CANopenLinux OUT=~/vc-build/vehicle/build fetch all
+   ```
+
+2. Rebuild the Linux guest with the tester binaries in it, and restart it:
+
+   ```bash
+   EXTRA_BINS="$HOME/vc-build/vehicle/build/canopend.linux-x86_64 $HOME/vc-build/vehicle/build/cocomm.linux-x86_64" scripts/build-linux-guest.sh
+   scripts/run-linux-guest.sh stop; scripts/run-linux-guest.sh start
+   ```
+
+3. Run the suite. It copies the QNX ECU binary into the running QNX guest
+   (no image rebuild) and writes `results/<UTC time>-vehicle/` with
+   `junit.xml`, `summary.md` and the raw logs. `QNX_SDP` (default
+   `~/qnx800`) is only needed if the ECU binary is not built yet.
+
+   ```bash
+   scripts/ci-vehicle.sh
+   ```
 
 The script writes JUnit XML that any CI system can read. Every case has a
 **negative control**: the same check run on a situation where it must fail.
@@ -384,7 +422,8 @@ not kept.
 What it shows:
 
 - **The driver carries real ECU software.** A stack written for Linux
-  SocketCAN runs on QNX io-sock through `devs-can-virtio.so` unchanged:
+  SocketCAN runs on QNX io-sock through `devs-can-virtio.so` with its source
+  unchanged:
   network management, SDO transfers, heartbeat supervision and emergency
   messages, all checked on the wire.
 - **The ECU reacts on time.** In the committed run the heartbeat-loss EMCY
@@ -398,11 +437,12 @@ Honest notes:
 
 - **The shim.** CANopenLinux uses Linux-only event calls (`epoll`,
   `eventfd`, `timerfd`). [`compat/qnx/`](compat/qnx/) is our own declared
-  shim (about 340 lines of original code, Apache-2.0) that provides them on
-  QNX with `poll()` and self-connected sockets, and smooths over two socket
-  options io-sock does not have (`SO_RXQ_OVFL` and `SO_TIMESTAMPING` are
-  accepted and ignored with a warning, so the stack gets no RX-overflow count
-  on QNX). The build force-includes one shim header (`-include qnx_compat.h`)
+  shim, original code under Apache-2.0: 510 lines in total, of which
+  `qnx_compat.c` is 344 and the rest are small headers. It provides those
+  calls on QNX with `poll()` and self-connected sockets. Its `setsockopt`
+  wrapper accepts `SO_RXQ_OVFL` and `SO_TIMESTAMPING` and ignores them with a
+  warning (so the stack gets no RX-overflow count on QNX), and skips a
+  zero-length `CAN_RAW_FILTER`. The build force-includes one shim header (`-include qnx_compat.h`)
   that routes `setsockopt` to that wrapper. No CANopen source file is edited,
   and `make fetch` prints `git status` of the upstream tree to show it.
 - **Link loss stands in for bus-off.** A virtual bus has no error frames, so
@@ -444,22 +484,15 @@ Honest notes:
 - **Test setup:** both guests run on one host under QEMU/KVM, and the numbers
   come from one machine (WSL2).
 - **Virtual vehicle:** CANopenLinux needs our declared event-call shim
-  ([`compat/qnx/`](compat/qnx/)); the CANopen source is unmodified. Bus-off
+  ([`compat/qnx/`](compat/qnx/)), force-included at build time; the CANopen
+  source is unchanged. Bus-off
   is simulated by taking the link down, since a virtual bus has no error
   frames. Recovery needs NMT reset communication because of how upstream
   CANopenLinux latches transmit errors.
-- **QNX Hypervisor:** not tested with a guest, because no machine we have can
-  run one. We installed the QNX 8.0 hypervisor packages and built a hypervisor
-  host image and a small guest with `mkqnximage` (both built cleanly).
-  - Intel host (WSL2 under Hyper-V): `qvm-check` fails. Hyper-V's nested
-    VMX does not expose the "virtualize APIC accesses" control.
-  - AMD host (Ryzen 7 7735HS, Linux KVM, nested SVM): the hypervisor host
-    boots and `qvm-check` passes. But `qvm` stops with "Memory fault" on
-    every guest start, even a 512 MB, 1 CPU guest from a clean boot. Turning
-    on AVIC in the host KVM and trying a named CPU model (EPYC-Milan) did not
-    change this.
-  - A `vdev-virtio-can` virtual device for the QNX Hypervisor is designed
-    but not built; it needs bare-metal x86 hardware or a supported board.
+- **QNX Hypervisor:** not tested on a QNX Hypervisor host in this entry; we
+  had no bare-metal x86 machine or supported board for it. A
+  `vdev-virtio-can` virtual device for the QNX Hypervisor is designed but not
+  built.
 
 ## Specification and backend defects found
 
@@ -502,10 +535,10 @@ pages say [checked 2026-12-09]. `qnx-ctucanfd` drives QEMU's emulated CTU CAN
 FD controller with a `libcan` driver and also puts QNX and Linux on one
 virtual bus. `qvcan` is a virtual CAN resource manager inside one QNX system.
 This project targets the VIRTIO 1.4 CAN device instead (the standard
-hypervisor interface, not one emulated chip) and plugs into io-sock's
+paravirtual interface, not one emulated chip) and plugs into io-sock's
 SocketCAN, so standard SocketCAN code runs unchanged. We found no other public
 QNX 8 VIRTIO CAN driver. On Linux, the kernel's `virtio_can` driver and
-rust-vmm's `vhost-device-can` backend come first; we use the backend and run
+rust-vmm's `vhost-device-can` backend existed before this work; we use the backend and run
 the Linux driver only as the peer VM (see `CLEANROOM.md`).
 
 ## How this differs from Phoenix CAN
@@ -522,6 +555,6 @@ share code.
 
 ## Licence and provenance
 
-Apache-2.0 (see [`LICENSE`](LICENSE)). [`CLEANROOM.md`](CLEANROOM.md) lists
+Copyright 2026 the virtio-can authors. Apache-2.0 (see [`LICENSE`](LICENSE)). [`CLEANROOM.md`](CLEANROOM.md) lists
 every source used. The Linux virtio CAN driver source was never opened: the
 Linux kernel is only run as the peer guest.
