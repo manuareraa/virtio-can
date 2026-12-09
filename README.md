@@ -26,6 +26,12 @@ both directions.
     p50 430 µs / p99 685 µs, because the driver's interrupt thread runs at a
     higher, run-time-settable priority
     ([`results/20261206T145521Z-rtload`](results/20261206T145521Z-rtload/summary.md)).
+- **Real ECU software on top, in CI:** an unmodified third-party CANopen stack
+  (CANopenNode, Apache-2.0) runs as an ECU on QNX and is tested from a Linux
+  VM by `scripts/ci-vehicle.sh`: NMT start, SDO, heartbeat-loss reaction,
+  link-loss recovery and a priority plan under load, 5 cases, each with a
+  negative control, JUnit output
+  ([`results/20261209T060805Z-vehicle`](results/20261209T060805Z-vehicle/summary.md)).
 - **Why VIRTIO, not an emulated CAN chip:** QEMU can emulate real CAN
   controllers, but only QEMU has them. VIRTIO is the interface hypervisors and
   cloud VMs give their guests, so the same driver works wherever a VIRTIO CAN
@@ -42,8 +48,8 @@ both directions.
 | Criterion | What to look at | Where |
 |---|---|---|
 | Technological implementation | Clean-room VIRTIO 1.4 CAN driver inside io-sock: split virtqueues, feature negotiation, CAN FD, bus-off, a fixed-priority interrupt thread; 4 × 1M frames, 0 lost, 0 reordered | `driver/can-virtio/`, [Results](#results) |
-| Design (a product) | One script sets up the host bus, scripts build both guest images, a metrics script writes raw logs and a pass/fail summary a CI job can use; a 10-step codelab | `scripts/`, [`docs/CODELAB.md`](docs/CODELAB.md) |
-| Impact, and why a real-time OS | CI tests of QNX ECU code with no CAN hardware; with every CPU busy, CAN latency stays at its idle level while the driver's interrupt thread is above the load | [Real-time behaviour](#real-time-behaviour-round-trip-under-full-cpu-load) |
+| Design (a product) | One script sets up the host bus, scripts build both guest images, a metrics script writes raw logs and a pass/fail summary a CI job can use; a virtual-vehicle CI suite with JUnit output and a negative control per case; a 10-step codelab | `scripts/`, [Virtual vehicle](#virtual-vehicle-an-unmodified-canopen-stack-on-qnx-in-ci), [`docs/CODELAB.md`](docs/CODELAB.md) |
+| Impact, and why a real-time OS | CI tests of QNX ECU code with no CAN hardware: an unmodified CANopen ECU stack on QNX passes 5 bus-level cases; with every CPU busy, CAN latency stays at its idle level while the driver's interrupt thread is above the load, and a wrong ECU priority plan fails the CI run | [Virtual vehicle](#virtual-vehicle-an-unmodified-canopen-stack-on-qnx-in-ci), [Real-time behaviour](#real-time-behaviour-round-trip-under-full-cpu-load) |
 | Innovation and AI | No other public QNX 8 VIRTIO CAN driver found; 7 spec defects written up; written with Claude under clean-room rules | [Defects found](#specification-and-backend-defects-found), [`CLEANROOM.md`](CLEANROOM.md) |
 | QNX evidence | pci-server, `InterruptAttachEvent` pulses, io-sock module, qnx/socketcan board API, `mkqnximage` | [QNX evidence](#qnx-evidence) |
 
@@ -340,6 +346,75 @@ QEMU/KVM on a general-purpose host, so these figures show the scheduling
 behaviour inside the guest, not hard real-time guarantees for the whole
 system.
 
+## Virtual vehicle: an unmodified CANopen stack on QNX in CI
+
+The driver is only useful if real ECU software runs on top of it. So we took
+a third-party SocketCAN application we did not write, the CANopen stack
+[CANopenNode](https://github.com/CANopenNode/CANopenNode) with its Linux
+front end [CANopenLinux](https://github.com/CANopenNode/CANopenLinux)
+(Apache-2.0), and built it for QNX 8.0 with `qcc`, **without changing a line
+of its source**. It runs as an ECU (CANopen node 4) in the QNX guest. A Linux
+VM runs the same stack as the tester (node 1) and drives it with `cocomm`.
+The host captures the bus, so every verdict comes from frames on the wire,
+not from either side's own logs.
+
+```bash
+make -C compat/qnx CO_SRC=<checkout> OUT=<build dir> fetch all   # pinned upstream revisions, built unmodified
+scripts/ci-vehicle.sh               # results/<UTC time>-vehicle/: junit.xml, summary.md, raw logs
+```
+
+The script writes JUnit XML that any CI system can read. Every case has a
+**negative control**: the same check run on a situation where it must fail.
+A control passes only if the check fails with the expected reason, so a check
+that always says PASS (or a capture that never ran) is caught. Run
+[`20261209T060805Z-vehicle`](results/20261209T060805Z-vehicle/summary.md)
+(repo `34014d2`, 13 of 13 passed). The same checks passed 7 runs in a row; 5 of
+them ran on the previous commit, which differs only in how one number is
+printed.
+
+| Case | What is checked on the bus | Result | Negative control |
+|---|---|---|---|
+| NMT start | tester sends NMT start; ECU heartbeat shows operational; heartbeat every 100 ms | operational 4.6 ms after NMT start; heartbeat gaps median 101.7 ms, max 107.4 ms | NMT start sent to node 5: node 4 must stay pre-operational |
+| SDO round trip | 10 random 32-bit writes to object 0x1006, each read back; every request answered | 21 of 21 answered, median 2.9 ms, max 12.3 ms; all 10 values read back equal | write to read-only 0x1000 must be refused with abort 0x06010002 |
+| Heartbeat loss | tester stops its heartbeat; ECU must send EMCY 0x8130 after its 300 ms consumer time and drop to pre-operational | EMCY 304.5 ms after the last tester heartbeat (4.5 ms after the consumer time); pre-operational 2.7 ms later | no heartbeat loss: no EMCY may appear |
+| Link loss and recovery | `can0` taken down for 2 s on QNX; ECU must go silent, come back in its safe state (pre-operational), and run again after NMT reset communication | no heartbeat during the outage; back in pre-operational right at link-up; operational 107.6 ms after reset communication | no NMT command after the outage: the ECU must stay in its safe state |
+| Priority plan under load | one busy loop per vCPU at priority 15; ECU at priority 25; heartbeat gaps stay under 150 ms | 59 heartbeats in 5.4 s, max gap 104.5 ms | ECU at priority 10, below the load: heartbeats must stall |
+
+What it shows:
+
+- **The driver carries real ECU software.** A stack written for Linux
+  SocketCAN runs on QNX io-sock through `devs-can-virtio.so` unchanged:
+  network management, SDO transfers, heartbeat supervision and emergency
+  messages, all checked on the wire.
+- **The ECU reacts on time.** The heartbeat-loss EMCY arrived less than
+  10 ms after the 300 ms consumer time ran out, in every run.
+- **The priority plan is testable in CI.** With the ECU above the load its
+  heartbeat keeps a 104.5 ms worst gap; put it below the load and the
+  heartbeat stops for 5.1 s (the whole load window), so the check fails. A
+  wrong priority plan becomes a red CI job.
+
+Honest notes:
+
+- **The shim.** CANopenLinux uses Linux-only event calls (`epoll`,
+  `eventfd`, `timerfd`). [`compat/qnx/`](compat/qnx/) is our own declared
+  shim (about 340 lines of original code, Apache-2.0) that provides them on
+  QNX with `poll()` and self-connected sockets, and smooths over two socket
+  options io-sock does not have. The CANopen code itself is untouched, and
+  `make fetch` prints `git status` of the upstream tree to show it.
+- **Link loss stands in for bus-off.** A virtual bus has no error frames, so
+  the recovery case takes the interface down. As with bus-off, the ECU's sends
+  fail. CANopenLinux then latches a transmit error in its error register, and
+  in the upstream code only NMT reset communication clears it, so the test
+  sends that.
+- **Clock.** The capture ([`scripts/cancap.py`](scripts/cancap.py)) writes
+  candump-format logs but puts the kernel's receive timestamps on the
+  monotonic clock. On our WSL2 host, time sync steps the wall clock (we saw
+  2.4 s backwards in the middle of a case), which broke candump-based
+  intervals; the stricter checks caught it.
+- **Timing.** The QNX guest runs under QEMU/KVM on a general-purpose host, so
+  these timings show behaviour inside the guest, not hard real-time
+  guarantees. Numbers are from one machine.
+
 ## Limits
 
 - **Transport:** legacy INTx only (no MSI-X), memory BARs only, and no
@@ -364,6 +439,11 @@ system.
   real-time guarantees.
 - **Test setup:** both guests run on one host under QEMU/KVM, and the numbers
   come from one machine (WSL2).
+- **Virtual vehicle:** CANopenLinux needs our declared event-call shim
+  ([`compat/qnx/`](compat/qnx/)); the CANopen source is unmodified. Bus-off
+  is simulated by taking the link down, since a virtual bus has no error
+  frames. Recovery needs NMT reset communication because of how upstream
+  CANopenLinux latches transmit errors.
 - **QNX Hypervisor:** not tested with a guest, because no machine we have can
   run one. We installed the QNX 8.0 hypervisor packages and built a hypervisor
   host image and a small guest with `mkqnximage` (both built cleanly).
