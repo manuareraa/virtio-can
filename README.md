@@ -368,9 +368,10 @@ The script writes JUnit XML that any CI system can read. Every case has a
 A control passes only if the check fails with the expected reason, so a check
 that always says PASS (or a capture that never ran) is caught. Run
 [`20261209T060805Z-vehicle`](results/20261209T060805Z-vehicle/summary.md)
-(repo `34014d2`, 13 of 13 passed). The same checks passed 7 runs in a row; 5 of
-them ran on the previous commit, which differs only in how one number is
-printed.
+(repo `34014d2`, 13 of 13 passed). Only this run's logs are committed. Six
+earlier local runs of the same checks also passed (five on the previous
+commit, which differs only in how one number is printed), but their logs were
+not kept.
 
 | Case | What is checked on the bus | Result | Negative control |
 |---|---|---|---|
@@ -386,8 +387,8 @@ What it shows:
   SocketCAN runs on QNX io-sock through `devs-can-virtio.so` unchanged:
   network management, SDO transfers, heartbeat supervision and emergency
   messages, all checked on the wire.
-- **The ECU reacts on time.** The heartbeat-loss EMCY arrived less than
-  10 ms after the 300 ms consumer time ran out, in every run.
+- **The ECU reacts on time.** In the committed run the heartbeat-loss EMCY
+  arrived 4.5 ms after the 300 ms consumer time ran out.
 - **The priority plan is testable in CI.** With the ECU above the load its
   heartbeat keeps a 104.5 ms worst gap; put it below the load and the
   heartbeat stops for 5.1 s (the whole load window), so the check fails. A
@@ -399,8 +400,11 @@ Honest notes:
   `eventfd`, `timerfd`). [`compat/qnx/`](compat/qnx/) is our own declared
   shim (about 340 lines of original code, Apache-2.0) that provides them on
   QNX with `poll()` and self-connected sockets, and smooths over two socket
-  options io-sock does not have. The CANopen code itself is untouched, and
-  `make fetch` prints `git status` of the upstream tree to show it.
+  options io-sock does not have (`SO_RXQ_OVFL` and `SO_TIMESTAMPING` are
+  accepted and ignored with a warning, so the stack gets no RX-overflow count
+  on QNX). The build force-includes one shim header (`-include qnx_compat.h`)
+  that routes `setsockopt` to that wrapper. No CANopen source file is edited,
+  and `make fetch` prints `git status` of the upstream tree to show it.
 - **Link loss stands in for bus-off.** A virtual bus has no error frames, so
   the recovery case takes the interface down. As with bus-off, the ECU's sends
   fail. CANopenLinux then latches a transmit error in its error register, and
