@@ -45,7 +45,9 @@ self-connected datagram sockets, and a `setsockopt` wrapper for two
 Linux-only options and io-sock's handling of a zero-length `CAN_RAW_FILTER`.
 It was written from the Linux man-page API descriptions and the QNX headers;
 no Linux kernel or glibc source was used. `scripts/vehicle_check.py` (the
-candump assertions and JUnit writer) is original work.
+bus-capture assertions and JUnit writer) and `scripts/cancap.py` (a
+monotonic-clock bus capture written from the Python `socket` documentation
+and the SocketCAN socket API) are original work.
 
 ## Seen but not used
 
