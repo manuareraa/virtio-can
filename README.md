@@ -37,6 +37,16 @@ both directions.
   simulated CAN traffic from Linux, and check what it sends back. No hardware,
   same SocketCAN code as on the target.
 
+## For judges: criteria at a glance
+
+| Criterion | What to look at | Where |
+|---|---|---|
+| Technological implementation | Clean-room VIRTIO 1.4 CAN driver inside io-sock: split virtqueues, feature negotiation, CAN FD, bus-off, a fixed-priority interrupt thread; 4 × 1M frames, 0 lost, 0 reordered | `driver/can-virtio/`, [Results](#results) |
+| Design (a product) | One script sets up the host bus, scripts build both guest images, a metrics script writes raw logs and a pass/fail summary a CI job can use; a 10-step codelab | `scripts/`, [`docs/CODELAB.md`](docs/CODELAB.md) |
+| Impact, and why a real-time OS | CI tests of QNX ECU code with no CAN hardware; with every CPU busy, CAN latency stays at its idle level while the driver's interrupt thread is above the load | [Real-time behaviour](#real-time-behaviour-round-trip-under-full-cpu-load) |
+| Innovation and AI | No other public QNX 8 VIRTIO CAN driver found; 7 spec defects written up; written with Claude under clean-room rules | [Defects found](#specification-and-backend-defects-found), [`CLEANROOM.md`](CLEANROOM.md) |
+| QNX evidence | pci-server, `InterruptAttachEvent` pulses, io-sock module, qnx/socketcan board API, `mkqnximage` | [QNX evidence](#qnx-evidence) |
+
 ## Architecture
 
 ```
