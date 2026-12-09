@@ -3,7 +3,8 @@
 """Assertions for scripts/ci-vehicle.sh, evaluated on the host's candump of the shared bus.
 
 The host bus (vcbus0) sees every frame either guest sends, so it is a neutral observer: the
-checks below use only its timestamps (`candump -ta -x`), never a guest's own report.
+checks below use only its timestamps (candump text format from scripts/cancap.py, monotonic
+clock), never a guest's own report.
 
   vehicle_check.py nmt-start  DUMP NODE LIMIT_MS        NMT start -> heartbeat 0x05 within LIMIT_MS
   vehicle_check.py hb-period  DUMP NODE MAX_GAP_MS T0 T1
@@ -12,9 +13,10 @@ checks below use only its timestamps (`candump -ta -x`), never a guest's own rep
   vehicle_check.py hb-loss    DUMP NODE PEER HB_MS MARGIN_MS
                               peer heartbeat stops -> NODE sends EMCY 0x8130 within HB_MS+MARGIN_MS
                               of the peer's last heartbeat, and its heartbeat shows pre-operational
-  vehicle_check.py recovery   DUMP NODE OUT_START OUT_END MAX_RESUME_MS
-                              no heartbeat from NODE inside the outage window; heartbeats resume
-                              within MAX_RESUME_MS of its end; NODE is pre-operational after the
+  vehicle_check.py recovery   DUMP NODE DOWN UP MAX_RESUME_MS
+                              DOWN/UP: host times of the link-down and link-up markers (each at or
+                              after the real change). No heartbeat from NODE between DOWN and
+                              UP - 0.3 s; heartbeats resume within MAX_RESUME_MS of UP; NODE is pre-operational after the
                               outage and operational again after the next NMT command
                               (start, reset node or reset communication)
   vehicle_check.py sdo-rtt    DUMP NODE MAX_MS COUNT    COUNT SDO requests 0x600+NODE, each answered by
@@ -131,20 +133,21 @@ def hb_loss(dump, node, peer, hb_ms, margin_ms):
 
 
 def recovery(dump, node, out_start, out_end, max_resume_ms):
-    if out_end - out_start < 0.5:
-        raise TestError(f"outage window {out_end - out_start:.3f} s is too short: link change did not happen")
+    if not 1.5 < out_end - out_start < 4:
+        raise TestError(f"outage window {out_end - out_start:.3f} s is not about 2 s: link change markers wrong")
     fr = frames(dump)
     h = hb(fr, node)
-    inside = [t for t, s in h if out_start + 0.05 < t < out_end]
-    after = [(t, s) for t, s in h if t >= out_end]
+    edge = out_end - 0.3        # the UP marker reaches the host at most 0.3 s after the real link-up
+    inside = [t for t, s in h if out_start + 0.05 < t < edge]
+    after = [(t, s) for t, s in h if t >= edge]
     if inside:
         done(False, "recovery", f"{len(inside)} heartbeats inside the outage: the node was not off the bus")
     if not after:
         done(False, "recovery", "heartbeats did not resume after the outage")
-    resume = after[0][0] - out_end
+    resume = max(0.0, after[0][0] - out_end)
     if resume * 1000 > max_resume_ms:
         done(False, "recovery", f"heartbeats resumed {ms(resume)} after the outage (limit {max_resume_ms} ms)")
-    nmt = [(t, d[0]) for t, i, d in fr if i == 0 and len(d) == 2 and d[0] in (0x01, 0x81, 0x82) and d[1] in (0, node) and t >= out_end]
+    nmt = [(t, d[0]) for t, i, d in fr if i == 0 and len(d) == 2 and d[0] in (0x01, 0x81, 0x82) and d[1] in (0, node) and t >= edge]
     tn = nmt[0][0] if nmt else float("inf")
     preop = [t for t, s in after if s == 0x7F and t < tn]     # safe state reached before any NMT command
     if not preop:
@@ -157,7 +160,7 @@ def recovery(dump, node, out_start, out_end, max_resume_ms):
     op = [t for t, s in after if s == 0x05 and t >= tn]
     if not op:
         done(False, "recovery", f"node not operational after {name}")
-    done(True, "recovery", f"off the bus for the whole outage; heartbeats resumed {ms(resume)} after it in safe state 0x7F; "
+    done(True, "recovery", f"off the bus for the whole outage; heartbeats resumed {ms(resume)} after link-up in safe state 0x7F; "
                            + (f"boot-up {ms(boot[0] - tn)} and " if boot else "")
                            + f"operational {ms(op[0] - tn)} after {name}")
 
