@@ -1,0 +1,31 @@
+2026-12-11 10:33:15Z === virtio-can RTT under CPU load: 2000 pings per case (20 below the load)
+2026-12-11 10:33:15Z repo 5aa7105
+2026-12-11 10:33:15Z QNX: QNX 8.0.0, 2 CPUs; default irq_prio 21
+2026-12-11 10:33:16Z --- case idle: irq_prio 21, load none, 2000 pings
+    hw.vtcan.0.irq_prio: 21 -> 21
+    ping: sent 2000 ok 2000 lost 0 mismatched 0 classic8
+    rtt_us min 265.6 p50 402.5 p90 468.7 p99 668.5 p999 1129.3 max 1150.0
+    hw.vtcan.0.irq_prio: 21
+2026-12-11 10:33:17Z idle: ping: sent 2000 ok 2000 lost 0 mismatched 0 classic8 | rtt_us min 265.6 p50 402.5 p90 468.7 p99 668.5 p999 1129.3 max 1150.0
+2026-12-11 10:33:18Z --- case load-above: irq_prio 21, load 2 busy loops at prio 10, 2000 pings
+    hw.vtcan.0.irq_prio: 21 -> 21
+    load started: 3674134 3674135
+    ping: sent 2000 ok 2000 lost 0 mismatched 0 classic8
+    rtt_us min 301.4 p50 403.4 p90 497.9 p99 1031.2 p999 2086.0 max 2434.4
+    hw.vtcan.0.irq_prio: 21
+2026-12-11 10:33:20Z load-above: ping: sent 2000 ok 2000 lost 0 mismatched 0 classic8 | rtt_us min 301.4 p50 403.4 p90 497.9 p99 1031.2 p999 2086.0 max 2434.4
+2026-12-11 10:33:21Z --- case load-equal: irq_prio 10, load 2 busy loops at prio 10, 2000 pings
+    hw.vtcan.0.irq_prio: 21 -> 10
+    load started: 3776534 3776535
+    ping: sent 2000 ok 2000 lost 0 mismatched 0 classic8
+    rtt_us min 299.1 p50 3960.9 p90 4056.2 p99 4866.9 p999 5191.1 max 8961.4
+    hw.vtcan.0.irq_prio: 10
+2026-12-11 10:33:29Z load-equal: ping: sent 2000 ok 2000 lost 0 mismatched 0 classic8 | rtt_us min 299.1 p50 3960.9 p90 4056.2 p99 4866.9 p999 5191.1 max 8961.4
+2026-12-11 10:33:30Z --- case load-below: irq_prio 9, load 2 busy loops at prio 10, 20 pings
+    hw.vtcan.0.irq_prio: 10 -> 9
+    load started: 3878934 3878935
+    ping: no replies (lost 20)
+    hw.vtcan.0.irq_prio: 9
+2026-12-11 10:33:50Z load-below: ping: no replies (lost 20) | no rtt line
+hw.vtcan.0.irq_prio: 9 -> 21
+2026-12-11 10:33:50Z === done: results/20261211T103315Z-rtload/summary.md
