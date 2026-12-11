@@ -1,0 +1,384 @@
+From 32a32cbc0f85b348026bb811c33ee9c9c6d93712 Mon Sep 17 00:00:00 2001
+From: virtio-can <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 07:28:50 +0000
+Subject: [PATCH 2/2] vhost-device-can: add a deterministic test mode for
+ driver conformance
+
+VHOST_CAN_TEST_MODE (comma-separated) makes the device misbehave in
+fixed, repeatable ways so a guest driver can be tested against VIRTIO
+1.4 section 5.21 cases the normal device never produces:
+
+  late-ack      offer VIRTIO_CAN_F_LATE_TX_ACK; when negotiated, complete
+                each Tx request 20 ms after the frame went out
+  rtr           also offer VIRTIO_CAN_F_RTR_FRAMES
+  no-fd         do not offer VIRTIO_CAN_F_CAN_FD
+  malformed-rx  corrupt received frames with standard IDs 0x7E1-0x7E8,
+                one fixed fault per ID (short used length, classic
+                length 9, undefined flag, out-of-range used id, wrong
+                msg_type, RTR+FD, RTR flag, FD length 65)
+
+No randomness. Without the variable the device is unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ vhost-device-can/src/main.rs      |   5 +
+ vhost-device-can/src/test_mode.rs | 178 ++++++++++++++++++++++++++++++
+ vhost-device-can/src/vhu_can.rs   |  80 ++++++++++++--
+ 3 files changed, 256 insertions(+), 7 deletions(-)
+ create mode 100644 vhost-device-can/src/test_mode.rs
+
+diff --git a/vhost-device-can/src/main.rs b/vhost-device-can/src/main.rs
+index 0eb032e..09f136c 100644
+--- a/vhost-device-can/src/main.rs
++++ b/vhost-device-can/src/main.rs
+@@ -7,6 +7,7 @@
+ 
+ mod backend;
+ mod can;
++mod test_mode;
+ mod vhu_can;
+ mod virtio_can;
+ 
+@@ -87,6 +88,10 @@ impl TryFrom<CanArgs> for VuCanConfig {
+ 
+ fn main() {
+     env_logger::init();
++    let tm = test_mode::get();
++    if tm != test_mode::TestMode::default() {
++        eprintln!("vhost-device-can: {} = {:?}", test_mode::ENV, tm);
++    }
+     if let Err(e) = VuCanConfig::try_from(CanArgs::parse()).and_then(start_backend) {
+         error!("{e}");
+         exit(1);
+diff --git a/vhost-device-can/src/test_mode.rs b/vhost-device-can/src/test_mode.rs
+new file mode 100644
+index 0000000..66eaa0c
+--- /dev/null
++++ b/vhost-device-can/src/test_mode.rs
+@@ -0,0 +1,178 @@
++// vhost device can: deterministic device-side test mode
++//
++// SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
++
++//! A deterministic "misbehaving device" mode for testing guest drivers
++//! against the VIRTIO 1.4 CAN device (section 5.21). It is selected with the
++//! environment variable `VHOST_CAN_TEST_MODE`, a comma-separated list of:
++//!
++//! * `late-ack`     offer VIRTIO_CAN_F_LATE_TX_ACK and, when it is negotiated,
++//!                  complete every Tx request [`LATE_ACK_DELAY_MS`] after the
++//!                  frame went out on the host bus.
++//! * `rtr`          also offer VIRTIO_CAN_F_RTR_FRAMES.
++//! * `no-fd`        do not offer VIRTIO_CAN_F_CAN_FD (classic CAN only).
++//! * `malformed-rx` corrupt received frames whose standard CAN ID is one of
++//!                  the `MAL_*` IDs below, in a fixed way per ID. Every other
++//!                  frame passes unchanged.
++//!
++//! Nothing is random: the same host traffic always produces the same device
++//! behaviour. Without the variable the device behaves as before.
++
++use std::sync::OnceLock;
++
++use crate::virtio_can::{
++    VirtioCanFrame, VIRTIO_CAN_FLAGS_EXTENDED, VIRTIO_CAN_FLAGS_FD, VIRTIO_CAN_FLAGS_RTR,
++    VIRTIO_CAN_TX,
++};
++
++pub const ENV: &str = "VHOST_CAN_TEST_MODE";
++pub const LATE_ACK_DELAY_MS: u64 = 20;
++
++/// used length 8: shorter than the 16-byte virtio_can_rx header
++pub const MAL_SHORT_USED_LEN: u32 = 0x7E1;
++/// classic frame (FD flag clear) with length 9
++pub const MAL_CLASSIC_LEN9: u32 = 0x7E2;
++/// flags bit 0 set, which the specification does not define
++pub const MAL_UNKNOWN_FLAG: u32 = 0x7E3;
++/// an extra used element whose id is outside the queue, before the frame
++pub const MAL_BOGUS_USED_ID: u32 = 0x7E4;
++/// msg_type VIRTIO_CAN_TX instead of VIRTIO_CAN_RX
++pub const MAL_MSG_TYPE: u32 = 0x7E5;
++/// RTR and FD flags together
++pub const MAL_RTR_FD: u32 = 0x7E6;
++/// RTR flag set, whether or not VIRTIO_CAN_F_RTR_FRAMES was negotiated
++pub const MAL_RTR_FLAG: u32 = 0x7E7;
++/// FD flag with length 65
++pub const MAL_FD_LEN65: u32 = 0x7E8;
++
++/// Used-ring id reported for [`MAL_BOGUS_USED_ID`]: queue size + 7.
++pub const BOGUS_USED_ID_OFFSET: u32 = 7;
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct TestMode {
++    pub late_ack: bool,
++    pub rtr: bool,
++    pub no_fd: bool,
++    pub malformed_rx: bool,
++}
++
++impl TestMode {
++    pub fn parse(s: &str) -> Result<Self, String> {
++        let mut m = TestMode::default();
++        for w in s.split(',').map(str::trim).filter(|w| !w.is_empty()) {
++            match w {
++                "late-ack" => m.late_ack = true,
++                "rtr" => m.rtr = true,
++                "no-fd" => m.no_fd = true,
++                "malformed-rx" => m.malformed_rx = true,
++                _ => return Err(format!("{ENV}: unknown mode '{w}'")),
++            }
++        }
++        Ok(m)
++    }
++}
++
++static MODE: OnceLock<TestMode> = OnceLock::new();
++
++/// The test mode of this process (read once from the environment).
++pub fn get() -> TestMode {
++    *MODE.get_or_init(|| match std::env::var(ENV) {
++        Ok(s) => TestMode::parse(&s).unwrap_or_else(|e| panic!("{e}")),
++        Err(_) => TestMode::default(),
++    })
++}
++
++/// What [`corrupt_rx`] did to a frame.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct RxFault {
++    /// report this used length instead of the bytes written
++    pub used_len: Option<u32>,
++    /// add a used element with an out-of-range id before this frame
++    pub bogus_used_id: bool,
++}
++
++/// Apply the fixed `malformed-rx` fault for this frame's CAN ID, if any.
++pub fn corrupt_rx(f: &mut VirtioCanFrame) -> RxFault {
++    let flags = f.flags.to_native();
++    let mut fault = RxFault::default();
++    if flags & VIRTIO_CAN_FLAGS_EXTENDED != 0 {
++        return fault;
++    }
++    match f.can_id.to_native() {
++        MAL_SHORT_USED_LEN => fault.used_len = Some(8),
++        MAL_CLASSIC_LEN9 => {
++            f.flags = (flags & !VIRTIO_CAN_FLAGS_FD).into();
++            f.length = 9.into();
++        }
++        MAL_UNKNOWN_FLAG => f.flags = (flags | 1).into(),
++        MAL_BOGUS_USED_ID => fault.bogus_used_id = true,
++        MAL_MSG_TYPE => f.msg_type = VIRTIO_CAN_TX.into(),
++        MAL_RTR_FD => f.flags = (flags | VIRTIO_CAN_FLAGS_RTR | VIRTIO_CAN_FLAGS_FD).into(),
++        MAL_RTR_FLAG => f.flags = (flags | VIRTIO_CAN_FLAGS_RTR).into(),
++        MAL_FD_LEN65 => {
++            f.flags = (flags | VIRTIO_CAN_FLAGS_FD).into();
++            f.length = 65.into();
++        }
++        _ => {}
++    }
++    fault
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::virtio_can::VIRTIO_CAN_RX;
++
++    fn frame(id: u32, flags: u32) -> VirtioCanFrame {
++        VirtioCanFrame {
++            msg_type: VIRTIO_CAN_RX.into(),
++            length: 1.into(),
++            reserved: 0.into(),
++            flags: flags.into(),
++            can_id: id.into(),
++            sdu: [0; 64],
++        }
++    }
++
++    #[test]
++    fn parse_modes() {
++        assert_eq!(TestMode::parse("").unwrap(), TestMode::default());
++        let m = TestMode::parse("late-ack, rtr,no-fd,malformed-rx").unwrap();
++        assert!(m.late_ack && m.rtr && m.no_fd && m.malformed_rx);
++        assert!(TestMode::parse("random").is_err());
++    }
++
++    #[test]
++    fn corrupt_is_fixed_per_id() {
++        let mut f = frame(0x123, 0);
++        assert_eq!(corrupt_rx(&mut f), RxFault::default());
++        assert!(f == frame(0x123, 0));
++
++        let mut f = frame(MAL_SHORT_USED_LEN, 0);
++        assert_eq!(corrupt_rx(&mut f).used_len, Some(8));
++        let mut f = frame(MAL_CLASSIC_LEN9, VIRTIO_CAN_FLAGS_FD);
++        corrupt_rx(&mut f);
++        assert_eq!((f.length.to_native(), f.flags.to_native()), (9, 0));
++        let mut f = frame(MAL_UNKNOWN_FLAG, 0);
++        corrupt_rx(&mut f);
++        assert_eq!(f.flags.to_native(), 1);
++        let mut f = frame(MAL_BOGUS_USED_ID, 0);
++        assert!(corrupt_rx(&mut f).bogus_used_id);
++        let mut f = frame(MAL_MSG_TYPE, 0);
++        corrupt_rx(&mut f);
++        assert_eq!(f.msg_type.to_native(), VIRTIO_CAN_TX);
++        let mut f = frame(MAL_RTR_FD, 0);
++        corrupt_rx(&mut f);
++        assert_eq!(f.flags.to_native(), VIRTIO_CAN_FLAGS_RTR | VIRTIO_CAN_FLAGS_FD);
++        let mut f = frame(MAL_RTR_FLAG, 0);
++        corrupt_rx(&mut f);
++        assert_eq!(f.flags.to_native(), VIRTIO_CAN_FLAGS_RTR);
++        let mut f = frame(MAL_FD_LEN65, 0);
++        corrupt_rx(&mut f);
++        assert_eq!((f.length.to_native(), f.flags.to_native()), (65, VIRTIO_CAN_FLAGS_FD));
++
++        // Extended IDs are never touched.
++        let mut f = frame(MAL_SHORT_USED_LEN, VIRTIO_CAN_FLAGS_EXTENDED);
++        assert_eq!(corrupt_rx(&mut f), RxFault::default());
++    }
++}
+diff --git a/vhost-device-can/src/vhu_can.rs b/vhost-device-can/src/vhu_can.rs
+index 14da500..5abb658 100644
+--- a/vhost-device-can/src/vhu_can.rs
++++ b/vhost-device-can/src/vhu_can.rs
+@@ -21,9 +21,10 @@ use virtio_bindings::bindings::{
+     virtio_config::{VIRTIO_F_NOTIFY_ON_EMPTY, VIRTIO_F_VERSION_1},
+     virtio_ring::{VIRTIO_RING_F_EVENT_IDX, VIRTIO_RING_F_INDIRECT_DESC},
+ };
+-use virtio_queue::{DescriptorChain, QueueOwnedT};
++use virtio_queue::{DescriptorChain, QueueOwnedT, QueueT};
+ use vm_memory::{
+-    ByteValued, GuestAddressSpace, GuestMemoryAtomic, GuestMemoryLoadGuard, GuestMemoryMmap,
++    Address, ByteValued, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryAtomic, GuestMemoryLoadGuard,
++    GuestMemoryMmap,
+ };
+ use vmm_sys_util::{
+     epoll::EventSet,
+@@ -40,8 +41,9 @@ use crate::{
+         VIRTIO_CAN_FLAGS_VALID_MASK, VIRTIO_CAN_F_CAN_CLASSIC, VIRTIO_CAN_F_CAN_FD,
+         VIRTIO_CAN_F_RTR_FRAMES, VIRTIO_CAN_RESULT_NOT_OK, VIRTIO_CAN_RESULT_OK, VIRTIO_CAN_RX,
+         VIRTIO_CAN_SET_CTRL_MODE_START, VIRTIO_CAN_SET_CTRL_MODE_STOP, VIRTIO_CAN_S_CTRL_BUSOFF,
+-        VIRTIO_CAN_TX,
++        VIRTIO_CAN_F_LATE_TX_ACK, VIRTIO_CAN_TX,
+     },
++    test_mode,
+ };
+ 
+ /// Virtio configuration
+@@ -421,6 +423,16 @@ impl VhostUserCanBackend {
+                         // frame and wait for it to be sent.
+                         // TODO: Otherwise send it asynchronously.
+                         match self.controller.write().unwrap().can_out(frame) {
++                            Ok(_) if test_mode::get().late_ack
++                                && self.check_features(VIRTIO_CAN_F_LATE_TX_ACK) =>
++                            {
++                                // Test mode: the frame is on the bus; the
++                                // acknowledgement arrives late.
++                                std::thread::sleep(std::time::Duration::from_millis(
++                                    test_mode::LATE_ACK_DELAY_MS,
++                                ));
++                                VIRTIO_CAN_RESULT_OK
++                            }
+                             Ok(_) => VIRTIO_CAN_RESULT_OK,
+                             Err(_) => {
+                                 warn!("we got an error from controller send func");
+@@ -497,7 +509,7 @@ impl VhostUserCanBackend {
+                 }
+             };
+ 
+-            let can_rx = match self.check_rx_frame(response) {
++            let mut can_rx = match self.check_rx_frame(response) {
+                 Ok(frame) => frame,
+                 Err(e) => {
+                     warn!("The tx frame had the following error: {e}");
+@@ -505,12 +517,25 @@ impl VhostUserCanBackend {
+                 }
+             };
+ 
++            let fault = if test_mode::get().malformed_rx {
++                test_mode::corrupt_rx(&mut can_rx)
++            } else {
++                test_mode::RxFault::default()
++            };
++
+             writer
+                 .write_obj(can_rx)
+                 .map_err(|_| Error::DescriptorWriteFailed)?;
+ 
++            if fault.bogus_used_id {
++                self.push_bogus_used(vring, QUEUE_SIZE as u32 + test_mode::BOGUS_USED_ID_OFFSET);
++            }
++
+             if vring
+-                .add_used(desc_chain.head_index(), writer.bytes_written() as u32)
++                .add_used(
++                    desc_chain.head_index(),
++                    fault.used_len.unwrap_or(writer.bytes_written() as u32),
++                )
+                 .is_err()
+             {
+                 warn!("Couldn't return used descriptors to the ring");
+@@ -520,6 +545,36 @@ impl VhostUserCanBackend {
+         Ok(true)
+     }
+ 
++    /// Test mode only: put a used element with `id` (not a descriptor of this
++    /// queue) on the used ring, as a misbehaving device would. The virtqueue
++    /// library refuses such an id in add_used(), so write it directly with the
++    /// same ordering: element first, then the index with release semantics.
++    fn push_bogus_used(&self, vring: &VringRwLock, id: u32) {
++        let mem = self.mem.as_ref().unwrap().memory();
++        let mut state = vring.get_mut();
++        let queue = state.get_queue_mut();
++        let size = queue.size();
++        let next = queue.next_used();
++        let ring = GuestAddress(queue.used_ring());
++        let elem = ring.unchecked_add(4 + u64::from(next % size) * 8);
++        let new_idx = next.wrapping_add(1);
++        if mem.write_obj(id.to_le(), elem).is_err()
++            || mem.write_obj(0u32, elem.unchecked_add(4)).is_err()
++            || mem
++                .store(
++                    new_idx.to_le(),
++                    ring.unchecked_add(2),
++                    std::sync::atomic::Ordering::Release,
++                )
++                .is_err()
++        {
++            warn!("test mode: could not write the bogus used element");
++            return;
++        }
++        queue.set_next_used(new_idx);
++        warn!("test mode: reported bogus used id {id}");
++    }
++
+     /// Process the messages in the vring and dispatch replies
+     fn process_ctrl_queue(&mut self, vring: &VringRwLock) -> Result<()> {
+         let requests: Vec<CanDescriptorChain> = vring
+@@ -613,13 +668,24 @@ impl VhostUserBackendMut for VhostUserCanBackend {
+     }
+ 
+     fn features(&self) -> u64 {
+-        (1 << VIRTIO_F_VERSION_1)
++        let mut f = (1 << VIRTIO_F_VERSION_1)
+             | (1 << VIRTIO_F_NOTIFY_ON_EMPTY)
+             | (1 << VIRTIO_RING_F_EVENT_IDX)
+             | (1 << VIRTIO_CAN_F_CAN_CLASSIC)
+             | (1 << VIRTIO_CAN_F_CAN_FD)
+             | (1 << VIRTIO_RING_F_INDIRECT_DESC)
+-            | VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits()
++            | VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits();
++        let tm = test_mode::get();
++        if tm.no_fd {
++            f &= !(1 << VIRTIO_CAN_F_CAN_FD);
++        }
++        if tm.rtr {
++            f |= 1 << VIRTIO_CAN_F_RTR_FRAMES;
++        }
++        if tm.late_ack {
++            f |= 1 << VIRTIO_CAN_F_LATE_TX_ACK;
++        }
++        f
+     }
+ 
+     fn acked_features(&mut self, _features: u64) {
+-- 
+2.43.0
+

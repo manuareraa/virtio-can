@@ -1,0 +1,137 @@
+2026-12-11 07:38:33.972Z === VIRTIO CAN conformance: devs-can-virtio on QNX 8.0, backend vhost-device-can in test modes
+2026-12-11 07:38:33.976Z repo 3445422 (with local changes)
+2026-12-11 07:38:33.984Z backend ea57c865715d80ab, image ~/vc-build/qnxvm-conf/output
+2026-12-11 07:38:33.988Z --- run A: backend vhost-device-conf/…/vhost-device-can, VHOST_CAN_TEST_MODE=''
+2026-12-11 07:38:33 === start QNX guest (bus vcbus0, ssh 127.0.0.1:2240)
+2026-12-11 07:38:34 host bus: vcbus0           UNKNOWN        <NOARP,UP,LOWER_UP> 
+2026-12-11 07:38:34 vhost-device-can: /home/manu/vc-src/vhost-device-conf/target/release/vhost-device-can
+2026-12-11 07:38:34 QEMU: QEMU emulator version 11.1.4
+2026-12-11 07:38:34 QEMU pid 5202; waiting for "Startup complete"
+2026-12-11 07:38:37 guest up: ssh -i /home/manu/vc-build/keys/vc_qnx -p 2240 root@127.0.0.1
+2026-12-11 07:38:49.538Z driver: vtcan0: <VIRTIO CAN> at pci0:4:0 -> can0: features 0x100000003 (classic 1 fd 1 rtr 0 late_tx_ack 0), txq 64 rxq 64 ctrlq 64, INTx irq 11
+2026-12-11 07:38:49.540Z negotiated features 0x100000003
+  qnx# ifconfig can0 mtu 72 up -> rc 0: |
+  qnx# vcantool can0 send 111#01 -> rc 0: |
+  host# sudo -n ip link set vcbus0 down
+  qnx# vcantool can0 send 111#02 -> rc 0: |
+  qnx# ifconfig can0 -> rc 0: can0: flags=1<UP> metric 0 mtu 72|	options=0|	nd6 options=21<PERFORMNUD,AUTO_LINKLOCAL>|
+  qnx# vcantool can0 send 111#03 -> rc 1: write: Network is down|
+  host# sudo -n ip link set vcbus0 up
+2026-12-11 07:38:52.479Z PASS busoff.status-bit: bus down: hw.vtcan.0.busoff 0 -> 1, tx_not_ok 0 -> 1 (want +1 each)
+2026-12-11 07:38:52.483Z PASS busoff.link-down: after bus-off: 'can0: flags=1<UP> metric 0 mtu 72'; next send rc 1: write: Network is down 
+  qnx# ifconfig can0 down; ifconfig can0 up -> rc 0: |
+  qnx# ifconfig can0 -> rc 0: can0: flags=41<UP,RUNNING> metric 0 mtu 72|	options=0|	nd6 options=21<PERFORMNUD,AUTO_LINKLOCAL>|
+  qnx# vcantool can0 send 111#04 -> rc 0: |
+2026-12-11 07:39:00.535Z PASS busoff.recovery: after 'ifconfig can0 down up': 'can0: flags=41<UP,RUNNING> metric 0 mtu 72'; frame 04 on the host bus: 1; frames 02/03 on the bus: 0
+2026-12-11 07:39:00.539Z PASS busoff.error-frame: QNX SocketCAN receiver (CAN_RAW_ERR_FILTER CAN_ERR_BUSOFF) got:      111   [01]  01|     111   [01]  02|ERROR  00000040   [08]  00 00 00 00 00 00 00 00|     111   [01]  04|
+  qnx# vcantool can0 send 112#01 -> rc 0: |
+  qnx# vcantool can0 send 112#02 -> rc 0: |
+  qnx# vcantool can0 send 112#03 -> rc 0: |
+  qnx# vcantool can0 send 112#04 -> rc 0: |
+2026-12-11 07:39:05.418Z PASS busoff.control: bus up: busoff 1 -> 1, error frames 0, frames on the bus 4/4
+2026-12-11 07:39:05.421Z PASS late-ack.control: device does not offer it: VIRTIO_CAN_F_LATE_TX_ACK (bit 3) negotiated: 0
+  qnx# vcantool can0 send 123#R -> rc 1: write: Invalid argument|
+2026-12-11 07:39:06.330Z PASS rtr.control: RTR not negotiated (bit 2 = 0): send rc 1 (write: Invalid argument), tx_invalid 0 -> 1, on the bus: 0
+  host# cansend vcbus0 7E0#0102
+  host# cansend vcbus0 7E1#0102
+  host# cansend vcbus0 7E2#0102
+  host# cansend vcbus0 7E3#0102
+  host# cansend vcbus0 7E4#0102
+  host# cansend vcbus0 7E5#0102
+  host# cansend vcbus0 7E6#0102
+  host# cansend vcbus0 7E7#0102
+  host# cansend vcbus0 7E8#0102
+  host# cansend vcbus0 7E9#0102
+2026-12-11 07:39:11.275Z PASS malformed-rx.control: device not corrupting: 10/10 of ids 7E0-7E9 received, rx_dropped 0 -> 0
+2026-12-11 07:39:11.390Z --- run B: backend vhost-device-conf/…/vhost-device-can, VHOST_CAN_TEST_MODE='late-ack,rtr,malformed-rx'
+2026-12-11 07:39:11 stopping QEMU pid 5202 via monitor
+2026-12-11 07:39:11 stopping vhost-device-can pid 5185
+2026-12-11 07:39:11 === start QNX guest (bus vcbus0, ssh 127.0.0.1:2240)
+2026-12-11 07:39:11 host bus: vcbus0           UNKNOWN        <NOARP,UP,LOWER_UP> 
+2026-12-11 07:39:11 vhost-device-can: /home/manu/vc-src/vhost-device-conf/target/release/vhost-device-can
+2026-12-11 07:39:11 QEMU: QEMU emulator version 11.1.4
+2026-12-11 07:39:11 QEMU pid 5779; waiting for "Startup complete"
+2026-12-11 07:39:15 guest up: ssh -i /home/manu/vc-build/keys/vc_qnx -p 2240 root@127.0.0.1
+2026-12-11 07:39:21.787Z driver: vtcan0: <VIRTIO CAN> at pci0:4:0 -> can0: features 0x10000000f (classic 1 fd 1 rtr 1 late_tx_ack 1), txq 64 rxq 64 ctrlq 64, INTx irq 11
+2026-12-11 07:39:21.788Z negotiated features 0x10000000f
+  qnx# ifconfig can0 mtu 72 up -> rc 0: |
+2026-12-11 07:39:21.896Z PASS late-ack.negotiated: VIRTIO_CAN_F_LATE_TX_ACK (bit 3) negotiated: 1, features 0x10000000f
+  qnx# vcantool can0 flood -n 40 -i 321 -> rc 0: flood: sent 40 classic8 frames in 0.001 s = 40123 frames/s (target 0, 0 = unpaced; ENOBUFS retries 0)|
+2026-12-11 07:39:24.097Z PASS late-ack.burst: 40 frames (more than the 32 Txq slots, so the software queue is used): on the bus in order: yes; tx_ok +40, tx_not_ok +0, tx_queue_full +0; sender: flood: sent 40 classic8 frames in 0.001 s = 40123 frames/s (target 0, 0 = unpaced; ENOBUFS retries 0)
+2026-12-11 07:39:24.103Z PASS late-ack.delay-observed: first to last frame on the bus: 0.805 s (want >= 0.75 s for 40 acks held 20 ms each); tx_ok when the sender returned: +1 of 40, so completions came later
+2026-12-11 07:39:24.107Z PASS rtr.negotiated: VIRTIO_CAN_F_RTR_FRAMES (bit 2) negotiated: 1
+  qnx# vcantool can0 send 123#R -> rc 0: |
+2026-12-11 07:39:24.832Z PASS rtr.tx: QNX sent 123#R (rc 0); on the host bus: 123#R 
+  host# cansend vcbus0 124#R
+2026-12-11 07:39:29.562Z PASS rtr.rx: host sent 124#R; QNX received:      124 RTR[00] |
+  host# cansend vcbus0 7E0#0102
+  host# cansend vcbus0 7E1#0102
+  host# cansend vcbus0 7E2#0102
+  host# cansend vcbus0 7E3#0102
+  host# cansend vcbus0 7E4#0102
+  host# cansend vcbus0 7E5#0102
+  host# cansend vcbus0 7E6#0102
+  host# cansend vcbus0 7E7#0102
+  host# cansend vcbus0 7E8#0102
+  host# cansend vcbus0 7E9#0102
+2026-12-11 07:39:33.764Z PASS malformed-rx.dropped: QNX received ids: 7E0 7E4 7E7 7E9 (want 7E0 7E4 7E7 7E9); rx_dropped +6 (want 6: short used length, classic length 9, undefined flag, msg_type TX, RTR+FD, FD length 65)
+2026-12-11 07:39:33.871Z PASS malformed-rx.bogus-used-id: device reported used id 71 (Rxq has 64): driver log 'bogus Rxq used id 71', frames after it still received: yes
+2026-12-11 07:39:33.876Z PASS malformed-rx.rtr-negotiated: RTR negotiated: id 7E7 with the RTR flag is delivered as RTR:      7E7 RTR[02] 
+2026-12-11 07:39:33.998Z --- run C: backend vhost-device-conf/…/vhost-device-can, VHOST_CAN_TEST_MODE='no-fd,malformed-rx'
+2026-12-11 07:39:34 stopping QEMU pid 5779 via monitor
+2026-12-11 07:39:34 stopping vhost-device-can pid 5762
+2026-12-11 07:39:34 === start QNX guest (bus vcbus0, ssh 127.0.0.1:2240)
+2026-12-11 07:39:34 host bus: vcbus0           UNKNOWN        <NOARP,UP,LOWER_UP> 
+2026-12-11 07:39:34 vhost-device-can: /home/manu/vc-src/vhost-device-conf/target/release/vhost-device-can
+2026-12-11 07:39:34 QEMU: QEMU emulator version 11.1.4
+2026-12-11 07:39:34 QEMU pid 6138; waiting for "Startup complete"
+2026-12-11 07:39:37 guest up: ssh -i /home/manu/vc-build/keys/vc_qnx -p 2240 root@127.0.0.1
+2026-12-11 07:39:49.805Z driver: vtcan0: <VIRTIO CAN> at pci0:4:0 -> can0: features 0x100000001 (classic 1 fd 0 rtr 0 late_tx_ack 0), txq 64 rxq 64 ctrlq 64, INTx irq 11
+2026-12-11 07:39:49.807Z negotiated features 0x100000001
+  qnx# ifconfig can0 mtu 72 -> rc 1: ifconfig: ioctl SIOCSIFMTU (set mtu): Invalid argument|
+  qnx# ifconfig can0 up -> rc 0: |
+2026-12-11 07:39:50.029Z PASS classic-only.negotiated: VIRTIO_CAN_F_CAN_FD (bit 1) negotiated: 0; 'ifconfig can0 mtu 72' rc 1: ifconfig: ioctl SIOCSIFMTU (set mtu): Invalid argument
+  qnx# vcantool can0 send 7AA##0102 -> rc 1: write: Message too long|
+  qnx# vcantool can0 send 7AB#01 -> rc 0: |
+2026-12-11 07:39:50.907Z PASS classic-only.fd-refused: FD send rc 1 (write: Message too long); FD frame on the bus: 0; classic frame on the bus: 1
+  host# cansend vcbus0 7E7#0102
+  host# cansend vcbus0 7E0#0102
+2026-12-11 07:39:55.846Z PASS malformed-rx.rtr-unnegotiated: RTR not negotiated: RTR-flagged 7E7 received: 0, good 7E0 received: 1, rx_dropped +1
+  qnx# ifconfig can0 down; ifconfig can0 up -> rc 0: |
+  qnx# ifconfig can0 -> rc 0: can0: flags=41<UP,RUNNING> metric 0 mtu 16|	options=0|	nd6 options=21<PERFORMNUD,AUTO_LINKLOCAL>|
+2026-12-11 07:39:56.287Z PASS ctrl.control: backend alive: down/up gives no control timeout (log lines 0 -> 0), 'can0: flags=41<UP,RUNNING> metric 0 mtu 16'
+  host# kill -STOP 6121
+  host# kill -KILL 6121
+  qnx# uname -sr -> rc 0: QNX 8.0.0|
+  qnx# ifconfig can0 up; echo rc=$? -> rc 0: rc=0|
+  qnx# ifconfig can0 -> rc 0: can0: flags=1<UP> metric 0 mtu 16|	options=0|	nd6 options=21<PERFORMNUD,AUTO_LINKLOCAL>|
+2026-12-11 07:39:58.416Z PASS ctrl.backend-dies: backend stopped then killed during STOP: driver log 'control request 0x0202 timed out'; 'ifconfig can0 down' returned in 1.1 s (rc=0); guest still answers (QNX 8.0.0); later 'ifconfig can0 up' returned in 0.12 s (rc=0), link 'can0: flags=1<UP> metric 0 mtu 16'
+2026-12-11 07:39:58.540Z --- run D: backend vhost-device/…/vhost-device-can, VHOST_CAN_TEST_MODE=''
+2026-12-11 07:39:58 stopping QEMU pid 6138 via monitor
+2026-12-11 07:39:58 === start QNX guest (bus vcbus0, ssh 127.0.0.1:2240)
+2026-12-11 07:39:58 host bus: vcbus0           UNKNOWN        <NOARP,UP,LOWER_UP> 
+2026-12-11 07:39:58 vhost-device-can: /home/manu/vc-src/vhost-device/target/release/vhost-device-can
+2026-12-11 07:39:58 QEMU: QEMU emulator version 11.1.4
+2026-12-11 07:39:58 QEMU pid 6543; waiting for "Startup complete"
+2026-12-11 07:40:02 guest up: ssh -i /home/manu/vc-build/keys/vc_qnx -p 2240 root@127.0.0.1
+2026-12-11 07:40:13.510Z driver: vtcan0: <VIRTIO CAN> at pci0:4:0 -> can0: features 0x100000003 (classic 1 fd 1 rtr 0 late_tx_ack 0), txq 64 rxq 64 ctrlq 64, INTx irq 11
+2026-12-11 07:40:13.512Z negotiated features 0x100000003
+  qnx# ifconfig can0 mtu 72 up -> rc 0: |
+  qnx# vcantool can0 send 111#01 -> rc 0: |
+  host# sudo -n ip link set vcbus0 down
+  qnx# vcantool can0 send 111#02 -> rc 0: |
+  qnx# ifconfig can0 -> rc 0: can0: flags=41<UP,RUNNING> metric 0 mtu 72|	options=0|	nd6 options=21<PERFORMNUD,AUTO_LINKLOCAL>|
+  qnx# vcantool can0 send 111#03 -> rc 0: |
+  host# sudo -n ip link set vcbus0 up
+2026-12-11 07:40:16.621Z FAIL stock.status-bit: bus down: hw.vtcan.0.busoff 0 -> 0, tx_not_ok 0 -> 1 (want +1 each)
+2026-12-11 07:40:16.626Z FAIL stock.link-down: after bus-off: 'can0: flags=41<UP,RUNNING> metric 0 mtu 72'; next send rc 0:  
+  qnx# ifconfig can0 down; ifconfig can0 up -> rc 0: |
+  qnx# ifconfig can0 -> rc 0: can0: flags=41<UP,RUNNING> metric 0 mtu 72|	options=0|	nd6 options=21<PERFORMNUD,AUTO_LINKLOCAL>|
+  qnx# vcantool can0 send 111#04 -> rc 0: |
+2026-12-11 07:40:24.679Z PASS stock.recovery: after 'ifconfig can0 down up': 'can0: flags=41<UP,RUNNING> metric 0 mtu 72'; frame 04 on the host bus: 1; frames 02/03 on the bus: 0
+2026-12-11 07:40:24.684Z FAIL stock.error-frame: QNX SocketCAN receiver (CAN_RAW_ERR_FILTER CAN_ERR_BUSOFF) got:      111   [01]  01|     111   [01]  02|     111   [01]  03|     111   [01]  04|
+2026-12-11 07:40:24.788Z PASS busoff.stock-backend-control: unpatched backend: the busoff.status-bit check came out FAIL (must FAIL); busoff 0 -> 0
+2026-12-11 07:40:24 stopping QEMU pid 6543 via monitor
+2026-12-11 07:40:25 stopping vhost-device-can pid 6526
+junit: 23 tests, 0 failures -> results/20261211T073833Z-conformance/junit.xml
+2026-12-11 07:40:25.212Z === 23 passed, 0 failed -> results/20261211T073833Z-conformance

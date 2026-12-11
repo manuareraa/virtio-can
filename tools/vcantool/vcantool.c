@@ -5,7 +5,8 @@
  * metrics. Written for this project; no code copied from other CAN tools.
  *
  *   vcantool IF send ID#HEX [-n N]         send frames (ID 3 hex digits = SFF, 8 = EFF; ## = CAN FD)
- *   vcantool IF dump [-n N] [-t S]         print received frames (-t: exit after S idle seconds)
+ *   vcantool IF dump [-n N] [-t S] [-e M]  print received frames (-t: exit after S idle seconds;
+ *                                          -e: also receive error frames of classes M, CAN_RAW_ERR_FILTER)
  *   vcantool IF echo [-n N] [-i ID] [-t S] reply to frames with id ID (default 123) with id+1, same payload
  *   vcantool IF ping [-n N] [-i ID] [--fd] round trip via a peer running echo; prints p50/p99/max
  *   vcantool IF flood [-n N] [-i ID] [-r FPS] [--fd] send N frames carrying a 64-bit sequence number
@@ -38,6 +39,7 @@ static uint32_t g_id = 0x123;
 static int  g_timeout_s = 10;
 static int  g_timeout_set;
 static long g_rate;            /* flood pacing, frames/s; 0 = as fast as possible */
+static uint32_t g_err_mask;    /* dump -e: CAN_ERR_* classes to receive; 0 = none */
 
 static uint64_t now_ns(void)
 {
@@ -67,6 +69,11 @@ static int open_can(const char *ifname)
 	if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) < 0) { perror("bind"); exit(1); }
 	if (setsockopt(s, SOL_CAN_RAW, CAN_RAW_FD_FRAMES, &on, sizeof(on)) < 0 && g_fd_mode) {
 		perror("setsockopt(CAN_RAW_FD_FRAMES)");
+		exit(1);
+	}
+	if (g_err_mask != 0 &&
+	    setsockopt(s, SOL_CAN_RAW, CAN_RAW_ERR_FILTER, &g_err_mask, sizeof(g_err_mask)) < 0) {
+		perror("setsockopt(CAN_RAW_ERR_FILTER)");
 		exit(1);
 	}
 	return s;
@@ -277,7 +284,7 @@ static int cmd_check(int s)
 int main(int argc, char **argv)
 {
 	if (argc < 3) {
-		fprintf(stderr, "usage: vcantool IF send|dump|echo|ping|flood|check [ID#HEX] [-n N] [-i ID] [-t S] [-r FPS] [--fd]\n");
+		fprintf(stderr, "usage: vcantool IF send|dump|echo|ping|flood|check [ID#HEX] [-n N] [-i ID] [-t S] [-r FPS] [-e ERRMASK] [--fd]\n");
 		return 2;
 	}
 	const char *ifname = argv[1], *cmd = argv[2], *frame = NULL;
@@ -286,6 +293,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "-i") && i + 1 < argc) g_id = (uint32_t)strtoul(argv[++i], NULL, 16);
 		else if (!strcmp(argv[i], "-t") && i + 1 < argc) { g_timeout_s = atoi(argv[++i]); g_timeout_set = 1; }
 		else if (!strcmp(argv[i], "-r") && i + 1 < argc) g_rate = atol(argv[++i]);
+		else if (!strcmp(argv[i], "-e") && i + 1 < argc) g_err_mask = (uint32_t)strtoul(argv[++i], NULL, 0);
 		else if (!strcmp(argv[i], "--fd")) g_fd_mode = 1;
 		else frame = argv[i];
 	}

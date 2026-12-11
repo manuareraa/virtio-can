@@ -1,0 +1,11 @@
+# D2 before/after: old driver image ~/vc-build/qnxvm/output (driver at 3445422, before the Rx RTR check), backend 0001-0005, VHOST_CAN_TEST_MODE=no-fd,malformed-rx
+Fri Dec 11 07:40:37 UTC 2026
+2026-12-11 07:40:40 guest up: ssh -i /home/manu/vc-build/keys/vc_qnx -p 2240 root@127.0.0.1
+4294967297
+0
+/tmp/vcantool
+received:
+     7E7 RTR[02] 
+     7E0   [02]  01 02
+rx_dropped 0
+2026-12-11 07:40:52 stopping vhost-device-can pid 7128

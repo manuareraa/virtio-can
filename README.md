@@ -50,7 +50,7 @@ both directions.
 
 | Criterion | What to look at | Where |
 |---|---|---|
-| Technological implementation | Clean-room VIRTIO 1.4 CAN driver inside io-sock: split virtqueues, feature negotiation, CAN FD, bus-off, a fixed-priority interrupt thread; 4 × 1M frames, 0 lost, 0 reordered | `driver/can-virtio/`, [Results](#results) |
+| Technological implementation | Clean-room VIRTIO 1.4 CAN driver inside io-sock: split virtqueues, feature negotiation, CAN FD, RTR, late Tx acks, real bus-off (status bit, `CAN_ERR_BUSOFF` error frame, recovery), a fixed-priority interrupt thread; 4 × 1M frames, 0 lost, 0 reordered; a 23-case conformance matrix against a deliberately misbehaving device found and fixed 2 driver bugs and 2 new backend bugs | `driver/can-virtio/`, [Results](#results), [Conformance](#conformance-matrix-the-driver-against-a-misbehaving-device) |
 | Design (a product) | One script sets up the host bus, scripts build both guest images, a metrics script writes raw logs and a pass/fail summary a CI job can use; a virtual-vehicle CI suite with JUnit output and a negative control per case; a 10-step codelab | `scripts/`, [Virtual vehicle](#virtual-vehicle-a-third-party-canopen-stack-on-qnx-in-ci), [`docs/CODELAB.md`](docs/CODELAB.md) |
 | Impact, and why a real-time OS | CI tests of QNX ECU code with no CAN hardware: a third-party CANopen ECU stack (source unchanged) on QNX passes 5 bus-level cases; with every CPU busy at priority 10 and the driver's interrupt thread at 21, round-trip p50/p99 stay near idle; a wrong ECU priority plan fails the CI run | [Virtual vehicle](#virtual-vehicle-a-third-party-canopen-stack-on-qnx-in-ci), [Real-time behaviour](#real-time-behaviour-round-trip-under-full-cpu-load) |
 | Innovation and AI | No other public QNX 8 VIRTIO CAN driver found; 7 spec defects written up; written with Claude under clean-room rules | [Defects found](#specification-and-backend-defects-found), [`CLEANROOM.md`](CLEANROOM.md) |
@@ -110,9 +110,12 @@ Design points:
   changes it at run time; see "Real-time behaviour" below.
 - **Robustness:** Rx buffers are always 80 bytes, so a backend that writes a
   full FD frame cannot overflow them. After a Tx `NOT_OK`, the driver re-reads
-  the config status to catch bus-off. A control request that gets no answer
-  fails after 1 s instead of hanging io-sock (seen when a backend was killed
-  mid-run).
+  the config status to catch bus-off, marks the link down and delivers a
+  `CAN_ERR_BUSOFF` error frame. Rx frames with a flag combination, length or
+  frame type that was not negotiated are dropped and counted. A control
+  request that gets no answer fails after 1 s instead of hanging io-sock (seen
+  when a backend was killed mid-run). All of this is tested in the
+  [conformance matrix](#conformance-matrix-the-driver-against-a-misbehaving-device).
 - **Up to 8 functions:** each VIRTIO CAN PCI function becomes `can0`, `can1`,
   and so on.
 
@@ -193,7 +196,7 @@ scripts/setup-host.sh
 This installs missing apt packages and builds QEMU 11.1.4 from the release
 tarball (sha256 checked). It clones rust-vmm `vhost-device` at `ff9c679`,
 applies [`backend/patches`](backend/patches), builds `vhost-device-can` and
-runs its unit tests (39 pass). It also checks out qnx/socketcan at `6e86ea4`.
+runs its unit tests (42 pass). It also checks out qnx/socketcan at `6e86ea4`.
 
 **2. Guest images**
 
@@ -446,8 +449,10 @@ Honest notes:
   zero-length `CAN_RAW_FILTER`. The build force-includes one shim header (`-include qnx_compat.h`)
   that routes `setsockopt` to that wrapper. No CANopen source file is edited,
   and `make fetch` prints `git status` of the upstream tree to show it.
-- **Link loss stands in for bus-off.** A virtual bus has no error frames, so
-  the recovery case takes the interface down. As with bus-off, the ECU's sends
+- **Link loss stands in for bus-off here.** This suite runs on the stock
+  vcan bus, so the recovery case takes the interface down. (Real bus-off,
+  raised by the device, is tested separately in the
+  [conformance matrix](#conformance-matrix-the-driver-against-a-misbehaving-device).) As with bus-off, the ECU's sends
   fail. CANopenLinux then latches a transmit error in its error register, and
   in the upstream code only NMT reset communication clears it, so the test
   sends that.
@@ -460,6 +465,60 @@ Honest notes:
   these timings show behaviour inside the guest, not hard real-time
   guarantees. Numbers are from one machine.
 
+## Conformance matrix: the driver against a misbehaving device
+
+A driver that only ever meets a well-behaved device is only half tested.
+[`scripts/ci-conformance.sh`](scripts/ci-conformance.sh) runs the QNX driver
+against our patched backend in deterministic test modes (patch 0004,
+`VHOST_CAN_TEST_MODE`; no random fault injection) and checks the rules of
+VIRTIO 1.4 section 5.21 (CAN device) that the driver has to follow. Every case has a
+negative control: the same check run where the rule should not trigger.
+Output is JUnit XML plus a summary.
+
+Latest run: **23 passed, 0 failed**
+([`results/20261211T073833Z-conformance`](results/20261211T073833Z-conformance/summary.md),
+[`junit.xml`](results/20261211T073833Z-conformance/junit.xml)).
+
+| Case | Spec rule | What the test checks | Control |
+|---|---|---|---|
+| Real bus-off | BusOff Indication: the device sets `VIRTIO_CAN_S_CTRL_BUSOFF`, the controller is STOPPED, pending Tx complete `NOT_OK` | host bus taken down mid-send: `hw.vtcan.0.busoff` 0 → 1, link loses RUNNING, next send gets "Network is down", a QNX SocketCAN app with `CAN_ERR_BUSOFF` in its error filter receives the error frame, `ifconfig can0 down up` recovers and frames flow again | bus up: no bus-off, no error frame; stock backend (bug B3): busoff stays 0 |
+| Late Tx acks | `VIRTIO_CAN_F_LATE_TX_ACK`: the device may hold a Tx buffer until the frame is on the bus | device holds each ack 20 ms: 40 frames (more than the 32 Txq slots) reach the bus in order over 0.8 s, `tx_ok` +40, no errors, no queue-full drops | feature not offered → not negotiated |
+| Classic only | Feature bits / CAN Message Reception: without `VIRTIO_CAN_F_CAN_FD` the maximum sdu length is 8 | FD send refused ("Message too long"), `mtu 72` refused, nothing FD on the bus | (FD works when offered: the main CI) |
+| RTR frames | Feature bits: `VIRTIO_CAN_F_RTR_FRAMES` (classic frames only) | RTR sent from QNX arrives as `123#R`; RTR from the host arrives in QNX as RTR | not negotiated: send refused (`EINVAL`), `tx_invalid` +1 |
+| Malformed Rx | CAN Message Reception: Rx flags mean the same as Tx flags; length limited by the negotiated features (plus our own rule: never trust device-written lengths and ids) | 6 bad frames (short used length, classic length 9, undefined flag, wrong msg_type, RTR+FD, FD length 65) dropped and counted; a used id beyond the queue size is logged and ignored, later frames still arrive; RTR-flagged Rx frame dropped when RTR is not negotiated | device not corrupting: 10/10 frames, 0 dropped |
+| Backend dies in a control request | Controller Mode: START/STOP go through the control queue (the spec sets no timeout; our driver uses 1 s) | backend frozen then killed during STOP: request times out after 1 s, `ifconfig can0 down` returns, the guest keeps running, a later `up` fails cleanly | backend alive: no timeout |
+
+Regression check after these driver changes (same image, patched backend):
+`scripts/ci-check.sh` PASS, 10,000 frames each way, 0 lost
+([log](results/20261211T073833Z-conformance/regression-ci-check.log)), and the
+virtual-vehicle suite 13/13
+([`20261211T074125Z-vehicle`](results/20261211T074125Z-vehicle/summary.md)).
+
+Not covered: a configuration-change interrupt for bus-off (the backend's vhost
+library has no API to raise one), so the driver's config-interrupt path is
+untested; it finds bus-off through the failed-Tx path instead.
+
+**Bugs this found**
+
+- D1 (driver, fixed): bus-off found through a failed Tx did not mark the
+  link down, and a `NOT_OK` reaped from process context (in the send path)
+  could skip the status check. Fixed with a pending flag and a link-state
+  change; the bus-off cases test it. The race window cannot be forced
+  deterministically, so it is fixed by reasoning plus the e2e case.
+- D2 (driver, fixed): an Rx frame with the RTR flag was delivered even when
+  RTR was not negotiated. Old driver image: `7E7 RTR[02]` delivered,
+  `rx_dropped` 0
+  ([`d2-old-driver.txt`](results/20261211T073833Z-conformance/d2-old-driver.txt));
+  fixed driver: dropped, `rx_dropped` +1 (`malformed-rx.rtr-unnegotiated`).
+- B3 and B4 (backend): see [Defects found](#specification-and-backend-defects-found).
+
+Run it:
+
+```bash
+CONF_VHU=/path/to/patched/vhost-device-can IMG=~/vc-build/qnxvm/output scripts/ci-conformance.sh
+# optional: STOCK_VHU=/path/to/unpatched/vhost-device-can adds the run-D control
+```
+
 ## Limits
 
 - **Transport:** legacy INTx only (no MSI-X), memory BARs only, and no
@@ -470,12 +529,17 @@ Honest notes:
   1M frames each on this host. Unpaced Linux → QNX loses frames (see "Where
   it stops"). 20,000 frames/s is five times a full 500 kbit/s bus, but it is
   not a stress-test ceiling.
-- **Features:** no RTR frames (the demo backend does not offer
-  `VIRTIO_CAN_F_RTR_FRAMES`). `LATE_TX_ACK` is negotiated if offered, but the
-  demo backend completes Tx synchronously.
+- **Features:** RTR frames and `LATE_TX_ACK` work, but only the
+  conformance test modes of our patched backend offer them; the demo backend
+  offers neither. The device never raises a configuration-change interrupt
+  for bus-off (vhost 0.18.1, used by the backend, has no API for it), so that
+  path is untested; the driver finds bus-off by re-reading the status after a
+  failed Tx, which is tested.
 - **Backend:** `vhost-device-can` is still work in progress upstream. We run
-  it with two local fixes for bugs already reported upstream
-  ([`backend/patches`](backend/patches); see below).
+  it with five local patches ([`backend/patches`](backend/patches); see
+  below): fixes for two bugs already reported upstream, two new bugs we found
+  (bus-off status bit, RTR sent as data), and a test-mode switch used only by
+  the conformance matrix.
   Its START/STOP commands do not change the host interface.
 - **Control queue:** START/STOP requests are polled for up to 1 s each. They
   run only when `can0` goes up or down, never on the data path.
@@ -486,9 +550,9 @@ Honest notes:
   come from one machine (WSL2).
 - **Virtual vehicle:** CANopenLinux needs our declared event-call shim
   ([`compat/qnx/`](compat/qnx/)), force-included at build time; the CANopen
-  source is unchanged. Bus-off
-  is simulated by taking the link down, since a virtual bus has no error
-  frames. Recovery needs NMT reset communication because of how upstream
+  source is unchanged. In that suite, bus-off
+  is simulated by taking the link down (real bus-off is covered by the
+  conformance matrix). Recovery needs NMT reset communication because of how upstream
   CANopenLinux latches transmit errors.
 - **QNX Hypervisor:** not tested on a QNX Hypervisor host in this entry; we
   had no bare-metal x86 machine or supported board for it. A
@@ -511,7 +575,7 @@ Details are in [`docs/upstream-notes.md`](docs/upstream-notes.md).
   - S7: the Feature bits subsection is missing its `\label`.
   - Not yet sent to the VIRTIO TC. S1, S2 and S7 are still present on the
     spec's main branch (bb1dd2e, June 2026), checked 2026-12-07.
-- **rust-vmm `vhost-device-can` (ff9c679):** both bugs were already reported
+- **rust-vmm `vhost-device-can` (ff9c679):** B1 and B2 were already reported
   upstream before we hit them; we found them on our own while bringing up the
   driver, and carry our own fixes until the upstream fixes are merged.
   - B1: guest Tx frames are echoed back into the sender's own Rx queue.
@@ -526,6 +590,18 @@ Details are in [`docs/upstream-notes.md`](docs/upstream-notes.md).
     passes `scripts/ci-check.sh` with both guests (10,000 frames each way,
     0 lost), and a QNX guest no longer receives its own frames. Reported
     on both PRs on 2026-12-07.
+  - B3 (new): the device reports bus-off in status bit 2, but the spec defines
+    `VIRTIO_CAN_S_CTRL_BUSOFF` as bit 0, so a spec-following driver never
+    sees bus-off. Still on upstream main (`50c73d0`, checked 2026-12-11). Our
+    fix: patch 0003; run D of the conformance matrix is the negative control
+    (stock backend: busoff counter stays 0).
+  - B4 (new): an RTR request from the guest goes out on the bus as a data
+    frame (`123#` instead of `123#R`). Still on upstream main. Our fix:
+    patch 0005; the first conformance run
+    ([`20261211T073519Z-conformance`](results/20261211T073519Z-conformance/NOTE.md))
+    is the before evidence.
+  - No upstream issue found for B3 or B4 (searched 2026-12-11); not yet
+    reported.
   - Behaviour notes N1–N5, such as Rx always writing 80 bytes and Tx failure
     setting bus-off with no notification.
 

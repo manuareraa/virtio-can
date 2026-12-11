@@ -1,0 +1,18 @@
+2026-12-11 07:41:12 === virtio-can CI check: 10000 frames per direction
+2026-12-11 07:41:20 QNX: QNX 8.0.0 can0 up; Linux: 7.3.8 can0 up
+2026-12-11 07:41:21 + qnx: vcantool can0 flood -n 10000 -i 210
+flood: sent 10000 classic8 frames in 0.711 s = 14057 frames/s (target 0, 0 = unpaced; ENOBUFS retries 0)
+    check: waiting for 10000 frames with id 0x210 (SO_RCVBUF 8388608)
+    check: expected 10000 received 10000 lost 0 reordered 0 duplicates 0 corrupt 0 other_ids 0
+    check: 0.685 s first-to-last = 14595 frames/s
+2026-12-11 07:41:22 PASS qnx-to-linux: check: expected 10000 received 10000 lost 0 reordered 0 duplicates 0 corrupt 0 other_ids 0
+2026-12-11 07:41:23 + linux: vcantool can0 flood -n 10000 -i 220 -r 10000
+flood: sent 10000 classic8 frames in 1.000 s = 10001 frames/s (target 10000, 0 = unpaced; ENOBUFS retries 0)
+    check: waiting for 10000 frames with id 0x220 (SO_RCVBUF 1048576)
+    check: expected 10000 received 10000 lost 0 reordered 0 duplicates 0 corrupt 0 other_ids 0
+    check: 1.029 s first-to-last = 9718 frames/s
+2026-12-11 07:41:24 PASS linux-to-qnx: check: expected 10000 received 10000 lost 0 reordered 0 duplicates 0 corrupt 0 other_ids 0
+    ping: sent 500 ok 500 lost 0 mismatched 0 classic8
+    rtt_us min 360.7 p50 417.4 p90 525.5 p99 781.1 p999 1264.7 max 1264.7
+2026-12-11 07:41:25 PASS round-trip: rtt_us min 360.7 p50 417.4 p90 525.5 p99 781.1 p999 1264.7 max 1264.7
+2026-12-11 07:41:25 === RESULT: PASS (log ~/vc-build/logs/ci-check-20261211-074112.log)

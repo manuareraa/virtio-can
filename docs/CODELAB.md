@@ -82,7 +82,7 @@ This script:
 1. installs the missing apt packages (compilers, meson, `can-utils`, ...);
 2. downloads QEMU 11.1.4, checks its sha256 and builds it into `~/vc-build`;
 3. clones rust-vmm `vhost-device` at a pinned commit, applies the two fixes in
-   `backend/patches` and builds `vhost-device-can` (39 unit tests must pass);
+   `backend/patches` and builds `vhost-device-can` (42 unit tests must pass);
 4. checks out qnx/socketcan at a pinned commit (the `lib/can` module, Apache-2.0).
 
 It is safe to run again; finished steps are skipped.

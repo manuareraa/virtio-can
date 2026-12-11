@@ -1,0 +1,2 @@
+vhost-device-can: VHOST_CAN_TEST_MODE = TestMode { late_ack: true, rtr: true, no_fd: false, malformed_rx: true }
+thread_id: 0, socket: "/home/manu/vc-build/run/qnx.sock0", can_devs: "vcbus0"

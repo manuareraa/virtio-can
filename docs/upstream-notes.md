@@ -97,10 +97,15 @@ referenced. **Proposed fix:**
 
 ## Backend: rust-vmm vhost-device-can (ff9c679)
 
-Both defects below have fixes with unit tests in this repository's
+The four defects below have fixes in this repository's
 [`backend/patches`](../backend/patches), formatted with `git format-patch` so
-they can be compared with the upstream PRs. With both applied, all 39 unit tests
-pass.
+they can be compared with upstream. B1 and B2 were already reported upstream;
+B3 and B4 are new, found by our conformance matrix
+([`scripts/ci-conformance.sh`](../scripts/ci-conformance.sh)) and not yet
+reported (no upstream issue or PR found, searched 2026-12-11). Patch 0004 is
+not a fix: it adds `VHOST_CAN_TEST_MODE`, a deterministic misbehaving-device
+mode used only by that matrix. With patches 0001-0005 applied, all 42 unit
+tests pass.
 
 ### B1. Guest Tx frames are echoed back to the same guest (patch 0001; upstream #925)
 
@@ -149,6 +154,34 @@ first fix, unused Rx buffers correctly stay on the ring, so that loop spun at
 without the fix; the second hangs (over 60 s) without the follow-on fix. Both
 pass with the patch.
 
+### B3. Bus-off is reported in the wrong status bit (patch 0003; new)
+
+The spec's device configuration layout defines `VIRTIO_CAN_S_CTRL_BUSOFF` as
+bit 0 of `status` (`(1 << 0)`). The backend sets bit 2 instead, so a driver
+written from the spec never sees bus-off. Still present on upstream main
+(`50c73d0`), checked 2026-12-11.
+
+**Test:** conformance case `busoff.status-bit` (host bus taken down while the
+guest sends; `hw.vtcan.0.busoff` must go 0 → 1). Run D of the matrix runs the
+same check against the unpatched backend and requires it to fail (busoff stays
+0); see
+[`results/20261211T073833Z-conformance`](../results/20261211T073833Z-conformance/summary.md).
+
+### B4. RTR requests are sent as data frames (patch 0005; new)
+
+When the guest sends a frame with `VIRTIO_CAN_FLAGS_RTR` (and
+`VIRTIO_CAN_F_RTR_FRAMES` is negotiated), the backend builds an ordinary data
+frame, so the bus carries `123#` (a data frame with no data) instead of the
+remote request `123#R`. The upstream main branch builds the frame the same
+way. The fix builds a remote frame when the RTR flag is set, and masks the
+extended identifier with `CAN_EFF_MASK` before building the id.
+
+**Test:** conformance case `rtr.tx` (QNX sends `123#R`; the host bus capture
+must show `123#R`). It failed in the first run with patches 0001-0004
+([`20261211T073519Z-conformance`](../results/20261211T073519Z-conformance/NOTE.md))
+and passes with 0005. There is no unit test: the backend's test mock has no
+CAN socket to inspect the frame type.
+
 ### Behaviour notes (not necessarily bugs)
 
 - **N1. Rx always writes a full 80-byte frame**, header plus 64-byte `sdu`,
@@ -159,7 +192,9 @@ pass with the patch.
 - **N2. Any Tx send failure sets bus-off and stops the controller** with no
   configuration change notification (there is a TODO in the code). A driver
   only learns of it by re-reading the config `status`. Suggest sending a
-  config change interrupt as the BusOff Indication section describes.
+  config change interrupt as the BusOff Indication section describes. (The
+  vhost crate the backend uses, 0.18.1, has no call for raising one, so our
+  test mode cannot either; the driver's config-interrupt path stays untested.)
 - **N3. START while started, or STOP while stopped, returns
   `VIRTIO_CAN_RESULT_NOT_OK`.** The spec is silent. Returning OK would make
   the commands idempotent and simplify driver error handling.

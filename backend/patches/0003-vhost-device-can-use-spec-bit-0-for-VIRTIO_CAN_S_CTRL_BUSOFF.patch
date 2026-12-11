@@ -1,0 +1,53 @@
+From a1c1878661b47feef78939037318977f22b76134 Mon Sep 17 00:00:00 2001
+From: virtio-can <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 07:23:42 +0000
+Subject: [PATCH 1/2] vhost-device-can: use spec bit 0 for
+ VIRTIO_CAN_S_CTRL_BUSOFF
+
+VIRTIO 1.4 (5.21.4) defines VIRTIO_CAN_S_CTRL_BUSOFF as (1 << 0).
+The backend used 2 (bit 1), so a conforming guest driver never saw
+bus-off in the config status field. Add a unit test pinning bit 0.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ vhost-device-can/src/vhu_can.rs    | 9 +++++++++
+ vhost-device-can/src/virtio_can.rs | 3 ++-
+ 2 files changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/vhost-device-can/src/vhu_can.rs b/vhost-device-can/src/vhu_can.rs
+index 30554f1..14da500 100644
+--- a/vhost-device-can/src/vhu_can.rs
++++ b/vhost-device-can/src/vhu_can.rs
+@@ -1704,6 +1704,15 @@ mod tests {
+         assert_eq!(controller.read().unwrap().ctrl_state, CAN_CS_STOPPED);
+     }
+ 
++    #[test]
++    fn test_virtio_can_busoff_status_is_spec_bit0() {
++        // VIRTIO 1.4 5.21.4 Device configuration layout:
++        // #define VIRTIO_CAN_S_CTRL_BUSOFF (1 << 0)
++        // A guest driver tests bit 0 of the le16 status field; any other
++        // value makes a real bus-off invisible to a conforming driver.
++        assert_eq!(VIRTIO_CAN_S_CTRL_BUSOFF, 1);
++    }
++
+     #[test]
+     fn test_virtio_can_check_rx_features_not_negotiated() {
+         let controller = CanController::new_test().expect("Could not build controller");
+diff --git a/vhost-device-can/src/virtio_can.rs b/vhost-device-can/src/virtio_can.rs
+index 90dbe5a..a141392 100644
+--- a/vhost-device-can/src/virtio_can.rs
++++ b/vhost-device-can/src/virtio_can.rs
+@@ -41,7 +41,8 @@ pub(crate) const VIRTIO_CAN_RX: u16 = 0x0101;
+ /// Feature bit numbers
+ pub const VIRTIO_CAN_F_CAN_CLASSIC: u16 = 0;
+ pub const VIRTIO_CAN_F_CAN_FD: u16 = 1;
+-pub const VIRTIO_CAN_S_CTRL_BUSOFF: u16 = 2; /* Controller BusOff */
++/// VIRTIO 1.4 5.21.4: `#define VIRTIO_CAN_S_CTRL_BUSOFF (1 << 0)`
++pub const VIRTIO_CAN_S_CTRL_BUSOFF: u16 = 1 << 0; /* Controller BusOff */
+ pub const VIRTIO_CAN_F_RTR_FRAMES: u16 = 2;
+ #[allow(dead_code)]
+ pub const VIRTIO_CAN_F_LATE_TX_ACK: u16 = 3;
+-- 
+2.43.0
+

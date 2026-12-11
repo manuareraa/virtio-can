@@ -21,7 +21,7 @@ clock), never a guest's own report.
                               (start, reset node or reset communication)
   vehicle_check.py sdo-rtt    DUMP NODE MAX_MS COUNT    COUNT SDO requests 0x600+NODE, each answered by
                                                         0x580+NODE within MAX_MS
-  vehicle_check.py junit      CASES_TSV OUT_XML         write JUnit XML from the case table
+  vehicle_check.py junit      CASES_TSV OUT_XML [SUITE] write JUnit XML from the case table (suite default virtual-vehicle)
 
 Each check prints one line "PASS|FAIL <name>: <details>" and exits 0 (pass) or 1 (fail). A problem
 with the test itself (empty capture, broken precondition, bad arguments, any exception) prints
@@ -186,7 +186,7 @@ def sdo_rtt(dump, node, max_ms, count):
          f"{len(rtts)} SDO round trips (expected {count}), median {ms(statistics.median(rtts))}, max {ms(big)} (limit {max_ms} ms), unanswered {lost}")
 
 
-def junit(tsv, out):
+def junit(tsv, out, suite="virtual-vehicle"):
     rows = []
     with open(tsv) as f:
         for line in f:
@@ -197,9 +197,9 @@ def junit(tsv, out):
     tot = sum(float(r[2]) for r in rows)
     with open(out, "w") as f:
         f.write('<?xml version="1.0" encoding="UTF-8"?>\n')
-        f.write(f'<testsuites><testsuite name="virtual-vehicle" tests="{len(rows)}" failures="{fails}" errors="0" time="{tot:.3f}">\n')
+        f.write(f'<testsuites><testsuite name={quoteattr(suite)} tests="{len(rows)}" failures="{fails}" errors="0" time="{tot:.3f}">\n')
         for name, verdict, secs, msg in rows:
-            cls = "virtual-vehicle." + name.split(".")[0]
+            cls = suite + "." + name.split(".")[0]
             f.write(f'  <testcase classname={quoteattr(cls)} name={quoteattr(name)} time="{float(secs):.3f}">')
             if verdict != "PASS":
                 f.write(f'<failure message={quoteattr(msg)}/>')
@@ -235,7 +235,7 @@ def run(a):
     elif c == "sdo-rtt":
         sdo_rtt(a[1], int(a[2]), float(a[3]), int(a[4]))
     elif c == "junit":
-        junit(a[1], a[2])
+        junit(a[1], a[2], *a[3:4])
     else:
         print(__doc__)
         sys.exit(2)

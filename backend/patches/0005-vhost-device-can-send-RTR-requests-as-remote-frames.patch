@@ -1,0 +1,74 @@
+From eea81e6e0c9f157ec46a217f2b281120de244cb6 Mon Sep 17 00:00:00 2001
+From: virtio-can <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 07:38:11 +0000
+Subject: [PATCH] vhost-device-can: send RTR requests as remote frames
+
+check_tx_frame() accepts a Tx request with VIRTIO_CAN_FLAGS_RTR (classic
+CAN, VIRTIO_CAN_F_RTR_FRAMES negotiated) and puts CAN_RTR_FLAG into
+can_id, but can_out() always built a CanDataFrame from an Id that has no
+RTR bit. The remote frame the guest asked for went out on the host bus
+as a data frame with zero bytes. Build a CanRemoteFrame with the
+requested length as DLC when CAN_RTR_FLAG is set, and mask the flag bits
+off an extended id before building the Id.
+
+Found by the QNX driver conformance run (case rtr.tx): QNX sent 123#R,
+the host bus carried 123#.
+---
+ vhost-device-can/src/can.rs | 24 ++++++++++++++++++------
+ 1 file changed, 18 insertions(+), 6 deletions(-)
+
+diff --git a/vhost-device-can/src/can.rs b/vhost-device-can/src/can.rs
+index 2736b89..9f83b73 100644
+--- a/vhost-device-can/src/can.rs
++++ b/vhost-device-can/src/can.rs
+@@ -18,13 +18,13 @@ use queues::*;
+ extern crate socketcan;
+ use std::os::fd::AsFd;
+ use socketcan::{
+-    CanAnyFrame, CanDataFrame, CanFdFrame, CanFdSocket, EmbeddedFrame, ExtendedId, Frame, Id,
+-    Socket, StandardId,
++    CanAnyFrame, CanDataFrame, CanFdFrame, CanFdSocket, CanRemoteFrame, EmbeddedFrame, ExtendedId,
++    Frame, Id, Socket, StandardId,
+ };
+ 
+ use crate::virtio_can::{
+-    VirtioCanConfig, VirtioCanFrame, CAN_CS_STARTED, CAN_CS_STOPPED, CAN_EFF_FLAG,
+-    CAN_FRMF_TYPE_FD, VIRTIO_CAN_RX,
++    VirtioCanConfig, VirtioCanFrame, CAN_CS_STARTED, CAN_CS_STOPPED, CAN_EFF_FLAG, CAN_EFF_MASK,
++    CAN_FRMF_TYPE_FD, CAN_RTR_FLAG, VIRTIO_CAN_RX,
+ };
+ 
+ type Result<T> = std::result::Result<T, Error>;
+@@ -327,7 +327,11 @@ impl CanController {
+             // SAFETY: Use new_unchecked cause checks have been taken place
+             // to prior stage. Also flags have beem already added on can_id
+             // so tnew will fail (can_id + can_flags) > 29 bits
+-            unsafe { Id::Extended(ExtendedId::new_unchecked(tx_request.can_id.into())) }
++            unsafe {
++                Id::Extended(ExtendedId::new_unchecked(
++                    tx_request.can_id.to_native() & CAN_EFF_MASK,
++                ))
++            }
+         } else {
+             // SAFETY: Use new_unchecked cause checks have been taken place
+             // to prior stage. Also flags have beem already added on can_id
+@@ -344,7 +348,15 @@ impl CanController {
+         let data: Vec<u8> = tx_request.sdu.iter().cloned().take(data_len).collect();
+ 
+         // Format CAN/FD frame
+-        let frame: CanAnyFrame = if (tx_request.flags.to_native() & CAN_FRMF_TYPE_FD) != 0 {
++        // check_tx_frame() put CAN_RTR_FLAG into can_id when the request has
++        // VIRTIO_CAN_FLAGS_RTR (classic only, RTR negotiated). Send a remote
++        // frame then, with the requested data length as its DLC, not a data
++        // frame: the Id above does not carry the RTR bit.
++        let frame: CanAnyFrame = if (tx_request.can_id.to_native() & CAN_RTR_FLAG) != 0 {
++            CanAnyFrame::Remote(
++                CanRemoteFrame::new_remote(can_id, data_len).expect("Fail to create CanRemoteFrame"),
++            )
++        } else if (tx_request.flags.to_native() & CAN_FRMF_TYPE_FD) != 0 {
+             CanAnyFrame::Fd(CanFdFrame::new(can_id, &data).expect("Fail to create CanFdFrame"))
+         } else {
+             CanAnyFrame::Normal(CanDataFrame::new(can_id, &data).expect("Fail to create CanFrame"))
+-- 
+2.43.0
+

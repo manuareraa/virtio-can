@@ -104,6 +104,7 @@ struct vtcan_softc {
 
 	struct mbufq        swq;
 	bool                started;
+	bool                nok_pending;  /* a Tx completed NOT_OK since the last status check */
 	bool                has_fd, has_rtr, has_late_ack;
 
 	/* statistics (sysctl hw.vtcan.N.*) */
@@ -206,6 +207,11 @@ vtcan_decode(struct vtcan_softc *sc, const struct virtio_can_frame *f, uint32_t 
 	if (!(flags & VIRTIO_CAN_FLAGS_RTR) && used_len < sizeof(f->hdr) + len)
 		return (NULL);
 	if ((flags & VIRTIO_CAN_FLAGS_RTR) && (flags & VIRTIO_CAN_FLAGS_FD))
+		return (NULL);
+	/* RTR frames are a negotiated frame type (VIRTIO_CAN_F_RTR_FRAMES) and
+	 * Rx flags mean the same as Tx flags (5.21.6.3), so an RTR frame without
+	 * the feature is a frame type we did not agree to: drop it like FD. */
+	if ((flags & VIRTIO_CAN_FLAGS_RTR) && !sc->has_rtr)
 		return (NULL);
 
 	if (flags & VIRTIO_CAN_FLAGS_EXTENDED)
@@ -364,14 +370,15 @@ vtcan_drain_swq_locked(struct vtcan_softc *sc)
 	}
 }
 
-static void
+/* Returns true when this call found a new bus-off. */
+static bool
 vtcan_check_status_locked(struct vtcan_softc *sc, struct mbufq *errq)
 {
 	uint16_t st = vtpci_devcfg_read16(&sc->vp, 0);
 	struct mbuf *m;
 
 	if ((st & VIRTIO_CAN_S_CTRL_BUSOFF) == 0 || !sc->started)
-		return;
+		return (false);
 	/* Spec 5.21.6.4: the controller is now STOPPED. */
 	sc->started = false;
 	sc->st_busoff++;
@@ -381,6 +388,7 @@ vtcan_check_status_locked(struct vtcan_softc *sc, struct mbufq *errq)
 	    "\"ifconfig %s down up\" restarts it\n", sc->ifp->if_xname);
 	if ((m = vtcan_busoff_frame(sc)) != NULL)
 		mbufq_enqueue(errq, m);
+	return (true);
 }
 
 /* Reclaim completed Txq chains. Called with sc->mtx held. */
@@ -403,6 +411,7 @@ vtcan_txeof_locked(struct vtcan_softc *sc)
 			if_inc_counter(sc->ifp, IFCOUNTER_OPACKETS, 1);
 		} else {
 			sc->st_tx_nok++;
+			sc->nok_pending = true;   /* checked by vtcan_queue_work */
 			if_inc_counter(sc->ifp, IFCOUNTER_OERRORS, 1);
 		}
 		sc->slot_busy[slot] = 0;
@@ -452,20 +461,24 @@ static void
 vtcan_queue_work(struct vtcan_softc *sc, bool config)
 {
 	struct mbufq q;
-	uint64_t nok_before;
+	bool busoff = false;
 
 	mbufq_init(&q, INT_MAX);
 	mtx_lock(&sc->mtx);
 	sc->st_irq++;
-	nok_before = sc->st_tx_nok;
 	vtcan_txeof_locked(sc);
 	vtcan_rxeof(sc, &q);
 	/* A failed transmission may mean bus-off; the device may not raise a
-	 * configuration interrupt for it, so look at the status too. */
-	if (config || sc->st_tx_nok != nok_before)
-		vtcan_check_status_locked(sc, &q);
+	 * configuration interrupt for it, so look at the status too. The flag
+	 * (not a counter delta) also covers a NOT_OK that vtcan_transmit reaped
+	 * in process context before this interrupt ran. */
+	if (config || sc->nok_pending) {
+		sc->nok_pending = false;
+		busoff = vtcan_check_status_locked(sc, &q);
+	}
 	mtx_unlock(&sc->mtx);
-	if (config && sc->ifp != NULL && !(sc->ifp->if_drv_flags & IFF_DRV_RUNNING))
+	if ((config || busoff) && sc->ifp != NULL &&
+	    !(sc->ifp->if_drv_flags & IFF_DRV_RUNNING))
 		if_link_state_change(sc->ifp, LINK_STATE_DOWN);
 	vtcan_deliver(sc, &q);
 }
@@ -551,6 +564,7 @@ vtcan_start(struct vtcan_softc *sc)
 	if (err != 0)
 		return (err);
 	mtx_lock(&sc->mtx);
+	sc->nok_pending = false;
 	sc->started = true;
 	sc->ifp->if_drv_flags |= IFF_DRV_RUNNING;
 	mtx_unlock(&sc->mtx);

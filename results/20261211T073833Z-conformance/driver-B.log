@@ -1,0 +1,2 @@
+Dec 11 07:39:12.899                 io_sock.163853          main_buffer     25  vtcan0: <VIRTIO CAN> at pci0:4:0 -> can0: features 0x10000000f (classic 1 fd 1 rtr 1 late_tx_ack 1), txq 64 rxq 64 ctrlq 64, INTx irq 11
+Dec 11 07:39:29.218                 io_sock.163853          main_buffer     41  vtcan0: bogus Rxq used id 71
