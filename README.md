@@ -4,7 +4,9 @@ A clean-room VIRTIO 1.4 CAN device driver for QNX 8.0's io-sock SocketCAN
 stack ([qnx/socketcan](https://github.com/qnx/socketcan)). With it, a QNX 8
 virtual machine gets a `can0` interface that shares one virtual CAN bus with
 Linux guests and host tools. Classic CAN and 64-byte CAN FD frames work in
-both directions.
+both directions. Applications use real `AF_CAN` sockets in io-sock, with no
+wrapper. Validated on QNX 8.0 in QEMU/KVM (x86_64; the driver also builds for
+aarch64le); every number below comes from a log committed in this repo.
 
 ## In 30 seconds
 
@@ -532,12 +534,18 @@ Details are in [`docs/upstream-notes.md`](docs/upstream-notes.md).
 ## Prior art
 
 Other QNX hackathon entries also put CAN on QNX in QEMU, from what their public
-pages say [checked 2026-12-09]. `qnx-ctucanfd` drives QEMU's emulated CTU CAN
+pages say [checked 2026-12-09 and 2026-12-11]. `qnx-ctucanfd` drives QEMU's emulated CTU CAN
 FD controller with a `libcan` driver and also puts QNX and Linux on one
 virtual bus. `qvcan` is a virtual CAN resource manager inside one QNX system.
-This project targets the VIRTIO 1.4 CAN device instead (the standard
+Canopy runs unchanged can-utils on QNX by wrapping their socket calls at link
+time and routing them to its own `/dev/can0` daemon. vcockpit puts QNX and
+Linux VMs side by side for a cockpit display. Other entries bring VIRTIO
+drivers for other devices to QNX (sound, GPU, network, console, vsock, 9p).
+This project targets the VIRTIO 1.4 **CAN** device (the standard
 paravirtual interface, not one emulated chip) and plugs into io-sock's
-SocketCAN, so standard SocketCAN code runs unchanged. We found no other public
+SocketCAN, so standard SocketCAN code runs unchanged on real `AF_CAN` sockets
+(its CAN socket calls go straight to io-sock, not through a wrapper) and
+shares one bus with Linux VMs. We found no other public
 QNX 8 VIRTIO CAN driver. On Linux, the kernel's `virtio_can` driver and
 rust-vmm's `vhost-device-can` backend existed before this work; we use the backend and run
 the Linux driver only as the peer VM (see `CLEANROOM.md`).
