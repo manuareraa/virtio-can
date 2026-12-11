@@ -1,0 +1,2 @@
+ping: sent 10000 ok 10000 lost 0 mismatched 0 fd64
+rtt_us min 297.3 p50 401.9 p90 465.5 p99 607.2 p999 871.3 max 1040.1

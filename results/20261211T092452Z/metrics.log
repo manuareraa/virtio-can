@@ -1,0 +1,96 @@
+2026-12-11 09:24:52Z === virtio-can metrics -> results/20261211T092452Z (streams 1000000 frames, pings 10000)
+2026-12-11 09:25:00Z both guests up, can0 up with mtu 72 on each
+    mode: full (streams 1000000 frames, pings 10000)
+    driver commit: a3b696f
+    backend: vhost-device-can eea81e6 (vhost-device-can: send RTR requests as remote frames)
+    qemu: QEMU emulator version 11.1.4
+    host: Linux 6.18.58.1-microsoft-standard-WSL2, 13th Gen Intel(R) Core(TM) i7-13620H, 16 cpus
+    host bus: 4: vcbus0: <NOARP,UP,LOWER_UP> mtu 72 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 1000  link/can promiscuity 0 allmulti 0 minmtu 0 maxmtu 0  
+    qnx guest: QNX qnxecu 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64 | can0: flags=41<UP,RUNNING> metric 0 mtu 72
+    linux guest: 7.3.8 | 3: can0: <NOARP,UP,LOWER_UP40000> mtu 72 qdisc pfifo_fast qlen 10
+2026-12-11 09:25:00Z [sysctl-before] qnx: sysctl hw.vtcan.0
+    hw.vtcan.0.irq_prio: 21
+    hw.vtcan.0.irq: 11
+    hw.vtcan.0.rx_buffers: 64
+    hw.vtcan.0.tx_slots: 32
+    hw.vtcan.0.interrupts: 2
+    hw.vtcan.0.busoff: 0
+    hw.vtcan.0.rx_dropped: 0
+    hw.vtcan.0.rx_ok: 0
+    hw.vtcan.0.tx_invalid: 0
+    hw.vtcan.0.tx_queue_full: 0
+    hw.vtcan.0.tx_not_ok: 0
+    hw.vtcan.0.tx_ok: 0
+    hw.vtcan.0.features: 4294967299
+2026-12-11 09:25:01Z [rtt-linux-to-qnx-classic-warmup] lnx: vcantool can0 ping -n 20 -i 300 
+    ping: sent 20 ok 20 lost 0 mismatched 0 classic8
+    rtt_us min 500.5 p50 877.0 p90 1677.0 p99 3860.0 p999 3860.0 max 3860.0
+2026-12-11 09:25:01Z [rtt-linux-to-qnx-classic] lnx: vcantool can0 ping -n 10000 -i 300 
+    ping: sent 10000 ok 10000 lost 0 mismatched 0 classic8
+    rtt_us min 257.2 p50 394.0 p90 461.5 p99 618.0 p999 929.7 max 1329.8
+2026-12-11 09:25:13Z [rtt-linux-to-qnx-fd64-warmup] lnx: vcantool can0 ping -n 20 -i 300 --fd
+    ping: sent 20 ok 20 lost 0 mismatched 0 fd64
+    rtt_us min 475.3 p50 624.0 p90 850.7 p99 897.4 p999 897.4 max 897.4
+2026-12-11 09:25:13Z [rtt-linux-to-qnx-fd64] lnx: vcantool can0 ping -n 10000 -i 300 --fd
+    ping: sent 10000 ok 10000 lost 0 mismatched 0 fd64
+    rtt_us min 297.3 p50 401.9 p90 465.5 p99 607.2 p999 871.3 max 1040.1
+2026-12-11 09:25:23Z [rtt-qnx-to-linux-classic-warmup] qnx: vcantool can0 ping -n 20 -i 300 
+    ping: sent 20 ok 20 lost 0 mismatched 0 classic8
+    rtt_us min 413.1 p50 624.2 p90 921.7 p99 1388.2 p999 1388.2 max 1388.2
+2026-12-11 09:25:23Z [rtt-qnx-to-linux-classic] qnx: vcantool can0 ping -n 10000 -i 300 
+    ping: sent 10000 ok 10000 lost 0 mismatched 0 classic8
+    rtt_us min 252.3 p50 387.0 p90 450.4 p99 560.1 p999 686.5 max 918.7
+2026-12-11 09:25:34Z [rtt-qnx-to-linux-fd64-warmup] qnx: vcantool can0 ping -n 20 -i 300 --fd
+    ping: sent 20 ok 20 lost 0 mismatched 0 fd64
+    rtt_us min 400.8 p50 524.2 p90 798.4 p99 1006.3 p999 1006.3 max 1006.3
+2026-12-11 09:25:34Z [rtt-qnx-to-linux-fd64] qnx: vcantool can0 ping -n 10000 -i 300 --fd
+    ping: sent 10000 ok 10000 lost 0 mismatched 0 fd64
+    rtt_us min 231.1 p50 393.9 p90 459.1 p99 569.0 p999 919.9 max 1098.0
+2026-12-11 09:25:46Z [stream-linux-to-qnx-classic-tx] lnx: vcantool can0 flood -n 1000000 -i 200 -r 20000 
+    flood: sent 1000000 classic8 frames in 50.000 s = 20000 frames/s (target 20000, 0 = unpaced; ENOBUFS retries 0)
+2026-12-11 09:26:35Z [stream-linux-to-qnx-classic-rx] qnx: check result
+    check: waiting for 1000000 frames with id 0x200 (SO_RCVBUF 1048576)
+    check: expected 1000000 received 1000000 lost 0 reordered 0 duplicates 0 corrupt 0 other_ids 0
+    check: 51.755 s first-to-last = 19322 frames/s
+    driver: rx_ok delta 1000000
+2026-12-11 09:26:37Z [stream-linux-to-qnx-fd64-tx] lnx: vcantool can0 flood -n 1000000 -i 200 -r 20000 --fd
+    flood: sent 1000000 fd64 frames in 50.000 s = 20000 frames/s (target 20000, 0 = unpaced; ENOBUFS retries 2)
+2026-12-11 09:27:26Z [stream-linux-to-qnx-fd64-rx] qnx: check result
+    check: waiting for 1000000 frames with id 0x200 (SO_RCVBUF 1048576)
+    check: expected 1000000 received 1000000 lost 0 reordered 0 duplicates 0 corrupt 0 other_ids 0
+    check: 51.755 s first-to-last = 19322 frames/s
+    driver: rx_ok delta 1000000
+2026-12-11 09:27:28Z [stream-qnx-to-linux-classic-tx] qnx: vcantool can0 flood -n 1000000 -i 200 -r 0 
+    flood: sent 1000000 classic8 frames in 76.496 s = 13073 frames/s (target 0, 0 = unpaced; ENOBUFS retries 0)
+2026-12-11 09:28:42Z [stream-qnx-to-linux-classic-rx] lnx: check result
+    check: waiting for 1000000 frames with id 0x200 (SO_RCVBUF 8388608)
+    check: expected 1000000 received 1000000 lost 0 reordered 0 duplicates 0 corrupt 0 other_ids 0
+    check: 73.902 s first-to-last = 13531 frames/s
+2026-12-11 09:28:43Z [stream-qnx-to-linux-fd64-tx] qnx: vcantool can0 flood -n 1000000 -i 200 -r 0 --fd
+    flood: sent 1000000 fd64 frames in 75.075 s = 13320 frames/s (target 0, 0 = unpaced; ENOBUFS retries 0)
+2026-12-11 09:29:56Z [stream-qnx-to-linux-fd64-rx] lnx: check result
+    check: waiting for 1000000 frames with id 0x200 (SO_RCVBUF 8388608)
+    check: expected 1000000 received 1000000 lost 0 reordered 0 duplicates 0 corrupt 0 other_ids 0
+    check: 72.529 s first-to-last = 13788 frames/s
+2026-12-11 09:29:57Z [limit-linux-to-qnx-unpaced-tx] lnx: vcantool can0 flood -n 100000 -i 200 -r 0 
+    flood: sent 100000 classic8 frames in 0.428 s = 233665 frames/s (target 0, 0 = unpaced; ENOBUFS retries 3962)
+2026-12-11 09:30:03Z [limit-linux-to-qnx-unpaced-rx] qnx: check result
+    check: waiting for 100000 frames with id 0x200 (SO_RCVBUF 1048576)
+    check: expected 100000 received 24072 lost 75928 reordered 0 duplicates 0 corrupt 0 other_ids 0
+    check: 0.598 s first-to-last = 40244 frames/s
+    driver: rx_ok delta 31992
+2026-12-11 09:30:03Z [sysctl-after] qnx: sysctl hw.vtcan.0
+    hw.vtcan.0.irq_prio: 21
+    hw.vtcan.0.irq: 11
+    hw.vtcan.0.rx_buffers: 64
+    hw.vtcan.0.tx_slots: 32
+    hw.vtcan.0.interrupts: 1657438
+    hw.vtcan.0.busoff: 0
+    hw.vtcan.0.rx_dropped: 0
+    hw.vtcan.0.rx_ok: 2072072
+    hw.vtcan.0.tx_invalid: 0
+    hw.vtcan.0.tx_queue_full: 0
+    hw.vtcan.0.tx_not_ok: 0
+    hw.vtcan.0.tx_ok: 2040080
+    hw.vtcan.0.features: 4294967299
+2026-12-11 09:30:04Z summary: results/20261211T092452Z/summary.md

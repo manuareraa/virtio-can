@@ -1,0 +1,13 @@
+hw.vtcan.0.irq_prio: 21
+hw.vtcan.0.irq: 11
+hw.vtcan.0.rx_buffers: 64
+hw.vtcan.0.tx_slots: 32
+hw.vtcan.0.interrupts: 1657438
+hw.vtcan.0.busoff: 0
+hw.vtcan.0.rx_dropped: 0
+hw.vtcan.0.rx_ok: 2072072
+hw.vtcan.0.tx_invalid: 0
+hw.vtcan.0.tx_queue_full: 0
+hw.vtcan.0.tx_not_ok: 0
+hw.vtcan.0.tx_ok: 2040080
+hw.vtcan.0.features: 4294967299
