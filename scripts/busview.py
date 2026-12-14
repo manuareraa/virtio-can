@@ -9,19 +9,23 @@
 Open http://127.0.0.1:8088/ . The page shows, from the bus alone (nothing is asked of a guest):
   - every CANopen node seen: NMT state from its heartbeat, heartbeat count and period, and LOST
     when no heartbeat came for 3 periods (at least 300 ms);
-  - a 10-second heartbeat timeline per node, so a crash and restart shows as a gap and a boot-up;
+  - a 10-second heartbeat timeline per node, so a crash and restart shows as a gap and a boot-up
+    (no time is printed for the gap or for events: this is a picture of the bus, not a benchmark);
   - events: boot-ups, NMT commands, EMCY messages decoded (code, register, error bit), node lost
     and back, state changes;
   - a sequence-numbered stream (vcantool flood, 64-bit little-endian counter in bytes 0-7, id
     --seq-id, default 200): frames, frames/s, lost, duplicate and out-of-order counts;
   - total frames and frames/s on the bus.
 It runs on the host, like scripts/cancap.py, so it is the same neutral observer the CI checks use.
+The page uses the Inter and JetBrains Mono fonts from scripts/fonts (SIL OFL 1.1, see fonts/OFL.txt).
 Timestamps are on the monotonic clock (see cancap.py). The page binds to 127.0.0.1 only.
 """
 import argparse
 import collections
 import http.server
 import json
+import os
+import pathlib
 import socket
 import socketserver
 import statistics
@@ -34,13 +38,27 @@ SO_TIMESTAMPNS = 35
 CAN_RAW_FD_FRAMES = 5
 SOL_CAN_RAW = 101
 WINDOW = 10.0                       # seconds of timeline the page draws
-STATES = {0x00: "boot-up", 0x04: "stopped", 0x05: "operational", 0x7F: "pre-operational"}
-NMT = {0x01: "start", 0x02: "stop", 0x80: "enter pre-operational", 0x81: "reset node", 0x82: "reset communication"}
-EMCY = {0x0000: "error cleared", 0x8110: "CAN overrun", 0x8120: "CAN error passive",
-        0x8130: "heartbeat or life guard error", 0x8140: "recovered from bus-off", 0x8150: "CAN-ID collision",
-        0x1000: "generic error", 0x5000: "device hardware", 0x6100: "internal software error"}
-EMCY_BIT = {0x1B: "heartbeat consumer timeout", 0x1C: "heartbeat consumer: remote reset",
-            0x12: "CAN TX overflow", 0x13: "TPDO outside SYNC window", 0x2F: "non-volatile memory (no stored parameters)"}
+FONTS = pathlib.Path(__file__).resolve().parent / "fonts"   # OFL fonts for the page, see fonts/OFL.txt
+STATES = {0x00: "Boot-up", 0x04: "Stopped", 0x05: "Operational", 0x7F: "Pre-operational"}
+NMT = {0x01: "Start", 0x02: "Stop", 0x80: "Enter pre-operational", 0x81: "Reset node", 0x82: "Reset communication"}
+EMCY = {0x0000: "Error cleared", 0x8110: "CAN overrun", 0x8120: "CAN error passive",
+        0x8130: "Heartbeat or life guard error", 0x8140: "Recovered from bus-off", 0x8150: "CAN-ID collision",
+        0x1000: "Generic error", 0x5000: "Device hardware error", 0x6100: "Internal software error"}
+# CANopenNode error-status bits (CO_Emergency.h) that the tester and ECU in this repo can raise
+EMCY_BIT = {0x12: "CAN TX bus-off", 0x13: "CAN RX buffer overflow", 0x14: "CAN TX overflow",
+            0x15: "TPDO outside SYNC window", 0x1B: "Heartbeat consumer timeout",
+            0x1C: "Heartbeat consumer: remote reset", 0x2F: "Non-volatile memory: no stored parameters"}
+# Default labels for the virtio-can vehicle setup (scripts/ci-vehicle.sh, scripts/vehicle-demo.sh)
+NODES = {4: {"title": "QNX ECU", "sub": "CANopenNode on the QNX 8.0 VM"},
+         1: {"title": "Linux Tester", "sub": "CANopenNode on the Linux VM"}}
+VMS = [{"key": "qnx", "title": "QNX 8.0 VM", "tag": "io-sock", "rows": [
+            {"node": 4},
+            {"stream": True, "label": "vcantool flood", "sub": "Sequence-numbered stream"},
+            {"label": "devs-can-virtio.so", "sub": "Our VIRTIO CAN driver", "value": "can0"}]},
+       {"key": "linux", "title": "Linux 7.3.8 VM", "tag": "SocketCAN", "rows": [
+            {"node": 1},
+            {"label": "cocomm", "sub": "Sends the tester's SDO and NMT commands", "value": "CiA 309"},
+            {"label": "virtio_can", "sub": "Stock Linux kernel driver", "value": "can0"}]}]
 
 
 class Bus:
@@ -51,37 +69,50 @@ class Bus:
         self.seq_id, self.names = seq_id, names
         self.now = 0.0
         self.total = 0
+        self.emcy = 0
+        self.nmt = 0
+        self.loss_ev = None                          # last stream-loss event, to merge bursts into one
         self.recent = collections.deque()            # frame times in the last second
         self.nodes = {}                              # id -> dict
         self.ticks = collections.deque()             # (t, node, state) heartbeats in the window
         self.events = collections.deque(maxlen=40)
-        self.seq = {"frames": 0, "lost": 0, "dup": 0, "reorder": 0, "next": None, "recent": collections.deque()}
+        self.seq = {"frames": 0, "lost": 0, "dup": 0, "reorder": 0, "next": None, "behind": 0,
+                    "recent": collections.deque()}
         self.sdo = 0
         self.sync = 0
 
-    def event(self, t, kind, text):
-        self.events.appendleft({"t": t, "kind": kind, "text": text})
+    def event(self, t, kind, label, who, cid, text, detail=""):
+        e = {"t": t, "kind": kind, "label": label, "who": who, "id": f"0x{cid:03X}", "text": text, "detail": detail}
+        self.events.appendleft(e)
+        return e
 
     def name(self, n):
-        return self.names.get(n, f"node {n}")
+        return self.names.get(n, {}).get("title", f"Node {n}")
 
-    def frame(self, t, cid, data):
+    def frame(self, t, cid, data, std=True):
+        """One data frame. std=False (29-bit id) frames are counted but not decoded as CANopen."""
         with self.lock:
             self.now = max(self.now, t)
             self.total += 1
             self.recent.append(t)
+            if not std:
+                return
             if cid == 0x000 and len(data) == 2:
-                tgt = "all nodes" if data[1] == 0 else self.name(data[1])
-                self.event(t, "nmt", f"NMT {NMT.get(data[0], hex(data[0]))} -> {tgt}")
+                tgt = "All nodes" if data[1] == 0 else self.name(data[1])
+                self.nmt += 1
+                self.event(t, "nmt", "NMT", "NMT command", cid, f"{NMT.get(data[0], f'Command {data[0]:02X}')} \u2192 {tgt}",
+                           f"Command {data[0]:02X} to node {data[1]}")
             elif cid == 0x080:
                 self.sync += 1
             elif 0x081 <= cid <= 0x0FF and len(data) == 8:
                 n, code, reg, bit = cid - 0x80, data[0] | data[1] << 8, data[2], data[3]
-                what = EMCY.get(code, "")
+                what = EMCY.get(code, f"Error code {code:04X}")
                 why = EMCY_BIT.get(bit, "")
-                kind = "ok" if code == 0 else "emcy"
-                self.event(t, kind, f"{self.name(n)}: EMCY {code:04X} {what}" + (f": {why}" if why else "")
-                                    + f" (error register {reg:02X}, bit {bit:02X})")
+                if code:
+                    self.emcy += 1
+                self.event(t, "ok" if code == 0 else "emcy", "Cleared" if code == 0 else "EMCY", self.name(n), cid,
+                           what + (f": {why}" if why and code else ""),
+                           f"Code {code:04X} \u00b7 Register {reg:02X} \u00b7 Bit {bit:02X}")
             elif 0x701 <= cid <= 0x77F and len(data) == 1:
                 self.heartbeat(t, cid - 0x700, data[0])
             elif 0x581 <= cid <= 0x67F:
@@ -96,16 +127,18 @@ class Bus:
                                   "lost": False, "boots": 0}
         if nd["lost"]:
             nd["lost"] = False
-            self.event(t, "ok", f"{self.name(n)}: heartbeat back")
+            self.event(t, "ok", "Back", self.name(n), 0x700 + n, "Heartbeat back", "Heartbeats arriving again")
         if nd["last"] is not None and s != 0x00 and nd["state"] != 0x00:
             nd["gaps"].append(t - nd["last"])
         if s == 0x00:
             nd["boots"] += 1
-            self.event(t, "boot", f"{self.name(n)}: boot-up")
+            self.event(t, "boot", "Boot-up", self.name(n), 0x700 + n, "Boot-up", "Heartbeat state 00: the node started")
         elif nd["state"] is not None and s != nd["state"] and nd["state"] != 0x00:
-            self.event(t, "state", f"{self.name(n)}: {STATES.get(nd['state'], hex(nd['state']))} -> {STATES.get(s, hex(s))}")
+            self.event(t, "state", "State", self.name(n), 0x700 + n,
+                       f"{STATES.get(nd['state'], 'Unknown')} \u2192 {STATES.get(s, 'Unknown')}", f"Heartbeat state {s:02X}")
         elif nd["state"] == 0x00:
-            self.event(t, "state", f"{self.name(n)}: {STATES.get(s, hex(s))}")
+            self.event(t, "state", "State", self.name(n), 0x700 + n, STATES.get(s, "Unknown"),
+                       f"First heartbeat after boot-up: state {s:02X}")
         nd.update(state=s, last=t, count=nd["count"] + 1)
         self.ticks.append((t, n, s))
 
@@ -114,18 +147,30 @@ class Bus:
         q["frames"] += 1
         q["recent"].append(t)
         if q["next"] is None or v == 0:                 # first frame, or the sender restarted at 0
-            q["next"] = v + 1
+            q["next"], q["behind"] = v + 1, 0
             return
         if v == q["next"]:
-            q["next"] = v + 1
+            q["next"], q["behind"] = v + 1, 0
         elif v > q["next"]:
-            q["lost"] += v - q["next"]
-            self.event(t, "lost", f"stream {self.seq_id:03X}: {v - q['next']} frame(s) lost (sequence {q['next']}..{v - 1})")
-            q["next"] = v + 1
+            k = min(v - q["next"], 1 << 32)             # a garbage counter must not make a 2^64 count
+            q["lost"] += k
+            e = self.loss_ev
+            if e is not None and t - e["t"] < 1.0 and self.events and e in self.events:
+                e["n"] += k                             # merge a burst into one event, so the log keeps its story
+                e["text"] = f"{e['n']} stream frame{'s' if e['n'] != 1 else ''} lost"
+                e["detail"] += f", {q['next']} to {v - 1}"
+            else:
+                self.loss_ev = self.event(t, "lost", "Lost", f"Stream {self.seq_id:03X}", self.seq_id,
+                                          f"{k} stream frame{'s' if k != 1 else ''} lost", f"Missing {q['next']} to {v - 1}")
+                self.loss_ev["n"] = k
+            q["next"], q["behind"] = v + 1, 0
         elif v == q["next"] - 1:
             q["dup"] += 1
         else:
             q["reorder"] += 1
+            q["behind"] += 1
+            if q["behind"] >= 3:                        # the sender restarted lower: follow it
+                q["next"], q["behind"] = v + 1, 0
 
     def period(self, nd):
         return statistics.median(nd["gaps"]) if nd["gaps"] else None
@@ -139,7 +184,8 @@ class Bus:
                 p = self.period(nd) or 0.1
                 if not nd["lost"] and nd["last"] is not None and t - nd["last"] > max(3 * p, 0.3):
                     nd["lost"] = True
-                    self.event(nd["last"] + max(3 * p, 0.3), "lost", f"{self.name(n)}: LOST (no heartbeat for 3 periods)")
+                    self.event(nd["last"] + max(3 * p, 0.3), "lost", "Lost", self.name(n), 0x700 + n, "Lost",
+                               "No heartbeat for 3 periods")
             for dq in (self.recent, self.seq["recent"]):
                 while dq and dq[0] < t - 1:
                     dq.popleft()
@@ -148,19 +194,22 @@ class Bus:
             q = self.seq
             return {
                 "now": t, "total": self.total, "fps": len(self.recent), "sdo": self.sdo, "sync": self.sync,
-                "nodes": [{"id": n, "name": self.name(n), "state": STATES.get(nd["state"], hex(nd["state"] or 0)),
+                "emcy": self.emcy, "nmt": self.nmt,
+                "nodes": [{"id": n, "name": self.name(n), "sub": self.names.get(n, {}).get("sub", "CANopen node"),
+                           "cid": f"0x{0x700 + n:03X}", "state": STATES.get(nd["state"], "Unknown"),
                            "code": nd["state"], "lost": nd["lost"], "count": nd["count"], "boots": nd["boots"],
                            "period_ms": round(self.period(nd) * 1000, 1) if self.period(nd) else None}
                           for n, nd in sorted(self.nodes.items())],
                 "ticks": [[round(a - t, 3), n, s] for a, n, s in self.ticks],
-                "events": [dict(e, ago=round(t - e["t"], 1)) for e in sorted(self.events, key=lambda e: -e["t"])],
+                "events": [{k: e[k] for k in ("kind", "label", "who", "id", "text", "detail")}
+                           for e in sorted(self.events, key=lambda e: -e["t"])],
                 "seq": {"id": f"{self.seq_id:03X}", "frames": q["frames"], "fps": len(q["recent"]),
                         "lost": q["lost"], "dup": q["dup"], "reorder": q["reorder"]},
             }
 
 
 def parse_line(line):
-    """(t, id, data) from one candump -ta -x / cancap.py line, or None."""
+    """(t, id, data, std, iface) from one candump -ta -x / cancap.py line, or None. std: 11-bit id."""
     line = line.strip()
     if not line.startswith("("):
         return None
@@ -169,16 +218,30 @@ def parse_line(line):
         p = rest.split()
         i = next(k for k, x in enumerate(p) if x.startswith("["))
         n = int(p[i].strip("[]"))
-        return float(ts), int(p[i - 1], 16), bytes(int(b, 16) for b in p[i + 1:i + 1 + n])
+        return (float(ts), int(p[i - 1], 16), bytes(int(b, 16) for b in p[i + 1:i + 1 + n]), len(p[i - 1]) <= 3,
+                p[0] if i >= 2 else "")
     except (ValueError, StopIteration, IndexError):
         return None
 
 
-def live(bus, iface, save):
+def open_can(iface):
     s = socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW)
     s.setsockopt(SOL_CAN_RAW, CAN_RAW_FD_FRAMES, 1)
     s.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS, 1)
     s.bind((iface,))
+    return s
+
+
+def guarded(fn, *args):
+    """Thread body: if reading the bus fails, stop the whole program instead of showing a frozen page."""
+    try:
+        fn(*args)
+    except BaseException as e:   # noqa: BLE001
+        print(f"busview: {fn.__name__} stopped: {e!r}", file=sys.stderr, flush=True)
+        os._exit(1)
+
+
+def live(bus, s, iface, save):
     out = open(save, "a") if save else None
     while True:
         data, anc, _f, _a = s.recvmsg(72, socket.CMSG_SPACE(16))
@@ -189,12 +252,12 @@ def live(bus, iface, save):
                 sec, nsec = struct.unpack("qq", val[:16])
                 ts = sec + nsec / 1e9 + (mono - wall)
         can_id, length = struct.unpack("=IB", data[:5])
-        if can_id & 0x20000000:                    # error frame: not a data frame
+        if can_id & 0x60000000:                    # error frame or remote request: not a data frame
             continue
         eff = can_id & 0x80000000
         cid = can_id & (0x1FFFFFFF if eff else 0x7FF)
         payload = data[8:8 + length]
-        bus.frame(ts, cid, payload)
+        bus.frame(ts, cid, payload, not eff)
         if out:
             idtxt = f"{cid:08X}" if eff else f"{cid:03X}"
             out.write(f" ({ts:.6f})  {iface}  {idtxt}   [{length}]  {' '.join(f'{b:02X}' for b in payload)}\n")
@@ -206,87 +269,247 @@ def replay(make_bus, holder, path, speed):
         rows = [r for r in map(parse_line, f) if r]
     if not rows:
         sys.exit(f"busview: no frames in {path}")
+    t0, t_end = rows[0][0], rows[-1][0]
     while True:
-        bus = make_bus()
-        holder["bus"], holder["clock"] = bus, None
-        t0, t_end, w0 = rows[0][0], rows[-1][0], time.monotonic()
-        # the replay clock stops at the last frame, so the end of a capture is not shown as nodes going LOST
-        holder["clock"] = lambda: min(t_end, t0 + (time.monotonic() - w0) * speed)
-        for t, cid, data in rows:
+        bus, w0 = make_bus(), time.monotonic()
+        # one assignment, so the ticker never pairs this bus with the last loop's clock; the replay clock
+        # stops at the last frame, so the end of a capture is not shown as nodes going LOST
+        holder["run"] = (bus, lambda w0=w0: min(t_end, t0 + (time.monotonic() - w0) * speed))
+        for t, cid, data, std, _ in rows:
             wait = (t - t0) / speed - (time.monotonic() - w0)
             if wait > 0:
                 time.sleep(wait)
-            bus.frame(t, cid, data)
+            bus.frame(t, cid, data, std)
         time.sleep(3)
 
 
-PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>vcbus live view</title>
+PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>virtio-can · Virtual Vehicle CAN Bus</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-:root{--bg:#0d1420;--card:#152033;--line:#24344f;--text:#e6edf7;--mute:#8da0bd;--op:#2fbf71;--pre:#e7a531;--boot:#4ea1ff;--bad:#ff5468;--stop:#9a7bff}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-header{display:flex;align-items:baseline;gap:16px;padding:18px 24px 6px}h1{font-size:20px;margin:0;font-weight:650}
-.sub{color:var(--mute);font-size:13px}.mode{margin-left:auto;font-size:12px;padding:3px 10px;border-radius:99px;border:1px solid var(--line);color:var(--mute)}
-.mode.live{color:var(--op);border-color:var(--op)}
-main{display:grid;grid-template-columns:2fr 1fr;gap:16px;padding:12px 24px 24px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
-.card h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);margin:0 0 10px;font-weight:600}
-.nodes{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
-.node{border:1px solid var(--line);border-radius:10px;padding:12px}.node .nm{font-weight:600}
-.badge{display:inline-block;margin:8px 0 6px;padding:4px 12px;border-radius:99px;font-weight:700;font-size:14px;color:#08111d}
-.kv{color:var(--mute);font-size:13px}.kv b{color:var(--text);font-weight:600}
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.stat{border:1px solid var(--line);border-radius:10px;padding:10px}
-.stat .v{font-size:26px;font-weight:700;font-variant-numeric:tabular-nums}.stat .l{color:var(--mute);font-size:12px}
-.stat.good .v{color:var(--op)}.stat.badv .v{color:var(--bad)}
+@font-face{font-family:Inter;src:url(fonts/inter-400.woff2) format("woff2");font-weight:400;font-display:block}
+@font-face{font-family:Inter;src:url(fonts/inter-600.woff2) format("woff2");font-weight:600;font-display:block}
+@font-face{font-family:"Inter Display";src:url(fonts/inter-display-700.woff2) format("woff2");font-weight:700;font-display:block}
+@font-face{font-family:"JetBrains Mono";src:url(fonts/jetbrains-mono-500.woff2) format("woff2");font-weight:500;font-display:block}
+:root{--bg:#060b16;--p1:rgba(20,32,56,.78);--p2:rgba(11,19,36,.86);--line:rgba(122,162,224,.14);--line2:rgba(122,162,224,.26);
+--text:#e8eef9;--mute:#8396b5;--dim:#56688a;--acc:#38d4ff;--op:#34d399;--pre:#fbbf24;--boot:#60a5fa;--bad:#ff4d6d;--stop:#a78bfa;
+--sans:Inter,system-ui,sans-serif;--disp:"Inter Display",Inter,system-ui,sans-serif;--mono:"JetBrains Mono",ui-monospace,monospace}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{background:radial-gradient(1200px 600px at 12% -10%,#12305a 0%,transparent 60%),radial-gradient(900px 500px at 100% 0%,#0f2547 0%,transparent 55%),linear-gradient(180deg,#081124,#050912);
+background-attachment:fixed;color:var(--text);font:400 14px/1.45 var(--sans);font-feature-settings:"cv11","ss01","tnum";-webkit-font-smoothing:antialiased}
+.mono{font-family:var(--mono);font-weight:500;letter-spacing:.02em}
+.top{display:flex;align-items:center;gap:20px;padding:13px 24px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,rgba(10,20,40,.9),rgba(8,15,30,.6));backdrop-filter:blur(6px)}
+.brand{display:flex;align-items:center;gap:14px}
+.logo{width:40px;height:40px;border-radius:11px;display:grid;place-items:center;background:linear-gradient(140deg,rgba(56,212,255,.25),rgba(56,212,255,.04));border:1px solid rgba(56,212,255,.35);box-shadow:0 0 24px rgba(56,212,255,.18)}
+.title{display:flex;align-items:center;gap:12px;font:700 21px/1.1 var(--disp);letter-spacing:-.01em}
+.proj{color:var(--acc)}
+.title .sep{width:1px;height:20px;background:var(--line2)}
+.subt{color:var(--mute);font-size:11px;text-transform:uppercase;letter-spacing:.12em;margin-top:5px}
+.hr{margin-left:auto;display:flex;align-items:center;gap:10px}
+.pill{display:flex;align-items:center;gap:8px;padding:7px 13px;border-radius:9px;border:1px solid var(--line2);background:rgba(255,255,255,.03);color:var(--mute);font-size:12px}
+.mode{color:var(--text);font-weight:600}
+.mode i{width:8px;height:8px;border-radius:50%;background:var(--mute)}
+.mode.live i{background:var(--op);box-shadow:0 0 0 0 rgba(52,211,153,.6);animation:ping 1.6s infinite}
+.mode.replay i{background:var(--acc)}
+@keyframes ping{0%{box-shadow:0 0 0 0 rgba(52,211,153,.55)}80%,100%{box-shadow:0 0 0 9px rgba(52,211,153,0)}}
+main{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:14px;padding:14px 24px 12px}
+.panel{background:linear-gradient(180deg,var(--p1),var(--p2));border:1px solid var(--line);border-radius:16px;padding:14px 16px 14px;box-shadow:0 10px 40px rgba(0,0,0,.25),inset 0 1px 0 rgba(255,255,255,.04)}
+.ph{display:flex;align-items:baseline;gap:12px;margin-bottom:12px}
+.ph h2{margin:0;font:600 14px/1 var(--sans);letter-spacing:.01em;display:flex;align-items:center;gap:10px}
+.ph h2::before{content:"";width:3px;height:16px;border-radius:2px;background:var(--acc);box-shadow:0 0 10px var(--acc)}
+.ph .meta{margin-left:auto;color:var(--dim);font:500 11px var(--mono);text-transform:uppercase;letter-spacing:.1em}
+/* topology */
+.topo{display:grid;grid-template-columns:1fr 1fr;gap:26px}
+.vm{position:relative;border:1px solid var(--line2);border-radius:14px;padding:12px;background:linear-gradient(180deg,rgba(56,212,255,.045),rgba(255,255,255,.01))}
+.vm::after{content:"";position:absolute;left:50%;bottom:-27px;width:2px;height:26px;background:linear-gradient(180deg,var(--line2),var(--acc))}
+.vmh{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.mark{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;font:700 14px var(--disp);color:#04101f}
+.vm.qnx .mark{background:linear-gradient(140deg,#38d4ff,#2a8cff)}
+.vm.linux .mark{background:linear-gradient(140deg,#fbbf24,#f59e0b)}
+.vmh b{font:600 15px var(--sans)}
+.tag{margin-left:auto;font:500 10.5px var(--mono);text-transform:uppercase;letter-spacing:.1em;color:var(--mute);border:1px solid var(--line2);border-radius:6px;padding:3px 7px}
+.node{display:grid;grid-template-columns:96px 1fr;gap:14px;align-items:center;padding:12px;border-radius:12px;background:rgba(4,10,22,.55);border:1px solid var(--line)}
+.ring{position:relative;width:96px;height:96px}
+.ring svg{position:absolute;inset:0;overflow:visible}
+.ring .trk{fill:none;stroke:rgba(255,255,255,.07);stroke-width:7}
+.ring .arc{fill:none;stroke-width:7;stroke-linecap:round;transition:stroke .3s;filter:drop-shadow(0 0 6px currentColor)}
+.ring .orb{transform-origin:48px 48px;animation:spin 1.4s linear infinite}
+.ring.lost .orb,.ring.none .orb{animation:none;opacity:0}
+.ring.lost .arc{stroke-dasharray:6 7}
+@keyframes spin{to{transform:rotate(360deg)}}
+.rc{position:absolute;inset:0;display:grid;place-items:center;align-content:center;text-align:center}
+.rc b{font:700 30px/1 var(--disp)}
+.rc small{display:block;font:500 9.5px var(--mono);letter-spacing:.14em;color:var(--mute);margin-top:4px}
+.nname{font:600 16px var(--sans)}
+.nsub{color:var(--mute);font-size:12px;margin-top:1px}
+.state{font:700 24px/1.15 var(--disp);margin:8px 0 6px;letter-spacing:-.01em}
+.refs{display:flex;flex-wrap:wrap;gap:6px;font-size:10.5px;color:var(--mute)}
+.refs span{border:1px solid var(--line);border-radius:6px;padding:2px 6px;background:rgba(255,255,255,.02)}
+.refs span b{color:var(--text);font-weight:500}
+.rows{margin-top:7px;display:grid;gap:6px}
+.row{display:flex;align-items:center;gap:10px;padding:7px 12px;border-radius:10px;border:1px solid var(--line);background:rgba(4,10,22,.35)}
+.row .rl{font:500 12.5px var(--mono);color:var(--text)}
+.row .rs{color:var(--mute);font-size:12px}
+.row .rv{margin-left:auto;font:500 12px var(--mono);color:var(--acc);text-align:right}
+.row .rv.ok{color:var(--op)}
+.bus{margin-top:27px;position:relative}
+.wire{height:10px;border-radius:6px;background:linear-gradient(90deg,rgba(56,212,255,.25),rgba(56,212,255,.55),rgba(56,212,255,.25));box-shadow:0 0 18px rgba(56,212,255,.35);overflow:hidden;position:relative}
+.wire::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(90deg,transparent 0 26px,rgba(255,255,255,.75) 26px 34px,transparent 34px 60px);animation:flow 1.1s linear infinite;opacity:.55}
+.bus.idle .wire::after{animation-play-state:paused;opacity:.12}
+@keyframes flow{to{transform:translateX(60px)}}
+.wire::after{left:-60px}
+.buslabel{display:flex;justify-content:center;gap:10px;margin-top:10px;font-size:11px;color:var(--mute);text-transform:uppercase;letter-spacing:.12em}
+.buslabel b{color:var(--acc);font-weight:500}
+.others{margin-top:12px;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px}
+/* tiles */
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.tile{position:relative;padding:11px 14px 10px;border-radius:12px;border:1px solid var(--line);background:rgba(4,10,22,.45)}
+.tile .l{font-size:12px;color:var(--mute);font-weight:600}
+.tile .v{font:700 27px/1.05 var(--disp);margin-top:5px;letter-spacing:-.01em;color:var(--text)}
+.tile .v small{font:500 12px var(--mono);color:var(--mute);margin-left:6px;letter-spacing:0}
+.tile .r{font:500 10.5px var(--mono);color:var(--dim);margin-top:6px;letter-spacing:.04em}
+.tile.good .v{color:var(--op)}.tile.badv .v{color:var(--bad)}.tile.hot .v{color:var(--acc)}
+.badge{position:absolute;top:11px;right:11px;font:500 9.5px var(--mono);text-transform:uppercase;letter-spacing:.1em;padding:3px 7px;border-radius:99px}
+.badge.ok{color:var(--op);background:rgba(52,211,153,.12);border:1px solid rgba(52,211,153,.35)}
+.badge.warn{color:var(--bad);background:rgba(255,77,109,.12);border:1px solid rgba(255,77,109,.4)}
+/* timeline */
 canvas{width:100%;display:block}
-.ev{font-size:13px;max-height:520px;overflow:auto}.ev div{padding:5px 0;border-bottom:1px solid var(--line);display:flex;gap:8px}
-.ev .a{color:var(--mute);min-width:54px;font-variant-numeric:tabular-nums}.ev .emcy,.ev .lost{color:var(--bad)}.ev .ok{color:var(--op)}
-.ev .boot{color:var(--boot)}.ev .nmt{color:#c7d2e3}
-.full{grid-column:1/-1}.legend{color:var(--mute);font-size:12px;display:flex;gap:14px;margin-top:6px}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+/* events */
+.ev{display:grid;gap:5px;max-height:318px;overflow:auto;padding-right:4px}
+.ev::-webkit-scrollbar{width:6px}.ev::-webkit-scrollbar-thumb{background:var(--line2);border-radius:3px}
+.e{display:grid;grid-template-columns:10px 1fr auto;gap:11px;align-items:center;padding:6px 11px;border-radius:10px;border:1px solid var(--line);background:rgba(4,10,22,.45)}
+.e .mk{width:10px;height:10px;border-radius:50%;background:var(--mute)}
+.e .t{font-size:12.5px;line-height:1.35}.e .t b{font-weight:600}
+.e .d{font:500 10px var(--mono);color:var(--mute);margin-top:1px}
+.e .x{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.e .x .id{font:500 10.5px var(--mono);color:var(--dim)}
+.kc{font:500 9.5px var(--mono);text-transform:uppercase;letter-spacing:.1em;padding:2px 7px;border-radius:99px;border:1px solid currentColor}
+.k-emcy .mk,.k-lost .mk{background:var(--bad);box-shadow:0 0 10px var(--bad)}.k-emcy .kc,.k-lost .kc{color:var(--bad)}
+.k-ok .mk{background:var(--op);box-shadow:0 0 10px var(--op)}.k-ok .kc{color:var(--op)}
+.k-boot .mk{background:var(--boot);box-shadow:0 0 10px var(--boot)}.k-boot .kc{color:var(--boot)}
+.k-state .mk{background:var(--acc)}.k-state .kc{color:var(--acc)}
+.k-nmt .mk{background:var(--pre)}.k-nmt .kc{color:var(--pre)}
+.empty{color:var(--dim);font-size:13px;padding:10px 2px}
+/* status bar */
+.status{display:flex;align-items:center;gap:22px;margin:0 24px 14px;padding:11px 16px;border:1px solid var(--line);border-radius:12px;background:rgba(8,15,30,.75);font-size:12px;color:var(--mute)}
+.status .lg{display:flex;gap:16px;align-items:center}
+.status .lg span{display:flex;align-items:center;gap:7px}
+.status .lg i{width:9px;height:9px;border-radius:3px}
+.status .rt{margin-left:auto;font:500 10.5px var(--mono);text-transform:uppercase;letter-spacing:.1em;color:var(--dim)}
+.status .st b{color:var(--text);font-weight:600}
+@media (max-width:1100px){main{grid-template-columns:1fr}.topo{grid-template-columns:1fr}.vm::after{display:none}}
 </style></head><body>
-<header><h1>Virtual vehicle CAN bus</h1><span class="sub" id="src"></span><span class="mode" id="mode"></span></header>
+<header class="top">
+ <div class="brand">
+  <div class="logo"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#38d4ff" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="3" width="7" height="6" rx="1.5"/><rect x="14" y="3" width="7" height="6" rx="1.5"/><path d="M6.5 9v5M17.5 9v5M2 15h20M2 19h20" /></svg></div>
+  <div><div class="title"><span class="proj">virtio-can</span><span class="sep"></span><span>Virtual Vehicle CAN Bus</span></div>
+  <div class="subt mono" id="subt">CANopen · Host Observer</div></div>
+ </div>
+ <div class="hr"><div class="pill mono" id="src">Connecting</div><div class="pill mode" id="mode"><i></i><span>Connecting</span></div></div>
+</header>
 <main>
-<div style="display:grid;gap:16px">
- <section class="card"><h2>Nodes (state from each node's heartbeat)</h2><div class="nodes" id="nodes"></div></section>
- <section class="card"><h2>Heartbeat timeline, last 10 s</h2><canvas id="tl" style="height:150px"></canvas>
-  <div class="legend"><span><i style="background:var(--op)"></i>operational</span><span><i style="background:var(--pre)"></i>pre-operational</span><span><i style="background:var(--boot)"></i>boot-up</span><span><i style="background:var(--bad)"></i>lost</span></div></section>
- <section class="card"><h2>Bus and sequence-checked stream</h2><div class="stats" id="stats"></div></section>
-</div>
-<section class="card"><h2>Events</h2><div class="ev" id="ev"></div></section>
+ <section class="panel"><div class="ph"><h2>Bus Topology</h2><span class="meta">Two VMs · One Shared CAN Bus</span></div>
+  <div class="topo" id="topo"></div>
+  <div class="bus idle" id="bus"><div class="wire"></div><div class="buslabel mono"><b id="ifc">vcbus0</b><span>Host vcan</span><span>·</span><span>vhost-device-can per VM</span><span>·</span><span>CAN FD MTU 72</span></div></div>
+  <div class="others" id="others"></div>
+ </section>
+ <section class="panel"><div class="ph"><h2>Bus Health</h2><span class="meta">Measured on the host</span></div><div class="tiles" id="tiles"></div></section>
+ <section class="panel"><div class="ph"><h2>Heartbeat Timeline</h2><span class="meta">Last 10 s · One mark per heartbeat</span></div><canvas id="tl" style="height:236px"></canvas></section>
+ <section class="panel"><div class="ph"><h2>Event Log</h2><span class="meta">Newest first · Decoded CANopen</span></div><div class="ev" id="ev"><div class="empty">Waiting for events</div></div></section>
 </main>
+<footer class="status">
+ <span class="st" id="stl">Waiting for frames</span>
+ <span class="lg"><span><i style="background:var(--op)"></i>Operational</span><span><i style="background:var(--pre)"></i>Pre-operational</span><span><i style="background:var(--boot)"></i>Boot-up</span><span><i style="background:var(--stop)"></i>Stopped</span><span><i style="background:var(--bad)"></i>Lost</span></span>
+ <span class="rt">Read-only · Binds 127.0.0.1 · Python Standard Library</span>
+</footer>
 <script>
-const C={operational:'--op','pre-operational':'--pre','boot-up':'--boot',stopped:'--stop'};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-const col={5:'--op',127:'--pre',0:'--boot',4:'--stop'};
-const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-function stat(v,l,cls){return `<div class="stat ${cls||''}"><div class="v">${v}</div><div class="l">${l}</div></div>`}
-function draw(s){
- const cv=document.getElementById('tl'),d=window.devicePixelRatio||1,W=cv.clientWidth,H=150,L=110;
- if(cv.width!=Math.round(W*d)||cv.height!=Math.round(H*d)){cv.width=Math.round(W*d);cv.height=Math.round(H*d)}
- const g=cv.getContext('2d');g.setTransform(d,0,0,d,0,0);
- g.clearRect(0,0,W,H);const rows=s.nodes.length||1,rh=Math.min(50,(H-22)/rows);
- g.textBaseline='middle';
- for(let i=0;i<=10;i++){const x=L+(W-L-10)*i/10;g.strokeStyle=css('--line');g.beginPath();g.moveTo(x,0);g.lineTo(x,H-18);g.stroke();
-  g.fillStyle=css('--mute');g.font='11px system-ui';g.fillText((i-10)+' s',x-9,H-7)}
- s.nodes.forEach((n,r)=>{const y=r*rh+rh/2;g.fillStyle=css('--text');g.font='13px system-ui';g.fillText(n.name.split(' (')[0],4,y-8);g.fillStyle=css('--mute');g.font='11px system-ui';g.fillText('node '+n.id,4,y+9);
-  if(n.lost){g.fillStyle=css('--bad');g.globalAlpha=.18;g.fillRect(L,y-rh/2+3,W-L-10,rh-6);g.globalAlpha=1}
-  s.ticks.filter(t=>t[1]==n.id).forEach(t=>{const x=L+(W-L-10)*(1+t[0]/10);g.fillStyle=css(col[t[2]]||'--mute');
-   const h=t[2]==0?rh-6:rh*0.55;g.fillRect(x-1,y-h/2,t[2]==0?4:2,h)})});
+const SC={5:'--op',127:'--pre',0:'--boot',4:'--stop'};
+const fmt=n=>Number(n).toLocaleString('en-US');
+let INFO=null;
+function ring(id){return `<div class="ring none" id="ring${id}"><svg viewBox="0 0 96 96"><circle class="trk" cx="48" cy="48" r="40"/>
+ <circle class="arc" id="arc${id}" cx="48" cy="48" r="40" stroke="var(--dim)"/>
+ <g class="orb"><circle cx="48" cy="8" r="4.5" fill="#fff"/></g></svg><div class="rc"><b>${id}</b><small>NODE</small></div></div>`}
+function nodeCard(id,title,sub){return `<div class="node" id="node${id}">${ring(id)}<div><div class="nname">${esc(title)}</div><div class="nsub">${esc(sub)}</div>
+ <div class="state" id="st${id}" style="color:var(--dim)">Waiting</div><div class="refs mono" id="rf${id}"><span>Heartbeat <b>0x${(0x700+id).toString(16).toUpperCase()}</b></span></div></div></div>`}
+function build(){
+ const vms=INFO.vms||[];
+ $('topo').innerHTML=vms.map(v=>`<div class="vm ${v.key}"><div class="vmh"><span class="mark">${v.key=='qnx'?'Q':'L'}</span><b>${esc(v.title)}</b><span class="tag">${esc(v.tag)}</span></div>
+  ${v.rows.map(r=>r.node!=null?nodeCard(r.node,(INFO.names[r.node]||{}).title||('Node '+r.node),(INFO.names[r.node]||{}).sub||'CANopen node'):
+   `<div class="rows"><div class="row"><div><div class="rl">${esc(r.label)}</div><div class="rs">${esc(r.sub)}</div></div><div class="rv" ${r.stream?'id="strow"':''}>${esc(r.value||'')}</div></div></div>`).join('')}</div>`).join('');
+ $('ifc').textContent=INFO.iface;
+}
+function tile(l,v,r,cls,badge,unit){return `<div class="tile ${cls||''}">${badge||''}<div class="l">${l}</div><div class="v">${v}${unit?`<small>${unit}</small>`:''}</div><div class="r">${r}</div></div>`}
+function nodeUpdate(n){
+ const ringEl=$('ring'+n.id);
+ if(!ringEl){ // a node the page has no VM slot for
+  $('others').insertAdjacentHTML('beforeend',nodeCard(n.id,n.name,n.sub));
+ }
+ const c=n.lost?'--bad':(SC[n.code]||'--mute');
+ $('ring'+n.id).className='ring '+(n.lost?'lost':'');
+ const a=$('arc'+n.id);a.setAttribute('stroke',`var(${c})`);a.style.color=css(c);
+ const st=$('st'+n.id);st.textContent=n.lost?'Lost':n.state;st.style.color=`var(${c})`;
+ $('rf'+n.id).innerHTML=`<span>Heartbeat <b>${n.cid}</b></span><span>Period <b>${n.period_ms!=null?Math.round(n.period_ms)+' ms':'–'}</b></span><span>Beats <b>${fmt(n.count)}</b></span><span>Boot-ups <b>${n.boots}</b></span>`;
 }
 function render(s){
- document.getElementById('nodes').innerHTML=s.nodes.map(n=>{const c=n.lost?'--bad':(C[n.state]||'--mute');
-  return `<div class="node"><div class="nm">${esc(n.name)}</div><span class="badge" style="background:var(${c})">${n.lost?'LOST':esc(n.state)}</span>
-  <div class="kv">heartbeats <b>${n.count}</b> &middot; period <b>${n.period_ms??'-'} ms</b> &middot; boot-ups <b>${n.boots}</b></div></div>`}).join('')||'<div class="kv">waiting for heartbeats</div>';
- const q=s.seq;
- document.getElementById('stats').innerHTML=stat(s.total.toLocaleString(),'frames on the bus')+stat(s.fps,'frames/s now')+stat(s.sdo,'SDO frames')+
-  stat(q.frames.toLocaleString(),'stream frames (id '+q.id+')')+stat(q.lost,'stream frames lost',q.frames?(q.lost?'badv':'good'):'')+
-  stat(q.dup+' / '+q.reorder,'duplicate / out of order',q.frames?((q.dup||q.reorder)?'badv':'good'):'');
- document.getElementById('ev').innerHTML=s.events.map(e=>`<div><span class="a">-${e.ago.toFixed(1)} s</span><span class="${e.kind}">${esc(e.text)}</span></div>`).join('');
+ s.nodes.forEach(nodeUpdate);
+ const q=s.seq,chk=q.frames>0;
+ const sr=$('strow');if(sr){sr.textContent=chk?`${fmt(q.frames)} frames · ${fmt(q.lost)} lost`:'Idle';sr.className='rv'+(chk&&!q.lost?' ok':'')}
+ $('bus').className='bus'+(s.fps>0?'':' idle');
+ $('tiles').innerHTML=
+  tile('Frames on the Bus',fmt(s.total),'All CAN ids','hot')+
+  tile('Bus Traffic',fmt(s.fps),'Frames in the last second','', '', 'frames/s')+
+  tile('Stream Frames',fmt(q.frames),`ID 0x${q.id} · 64-bit counter`)+
+  tile('Stream Frames Lost',fmt(q.lost),'Sequence checked per frame',chk?(q.lost?'badv':'good'):'',chk?(q.lost?'<span class="badge warn">Gap</span>':'<span class="badge ok">Clean</span>'):'')+
+  tile('Duplicate / Out of Order',`${fmt(q.dup)} / ${fmt(q.reorder)}`,'Same stream',chk?((q.dup||q.reorder)?'badv':'good'):'')+
+  tile('Emergency Messages',fmt(s.emcy),'EMCY 0x081–0x0FF · Errors',s.emcy?'badv':'')+
+  tile('NMT Commands',fmt(s.nmt),'ID 0x000 · From the master')+
+  tile('SDO Frames',fmt(s.sdo),'ID 0x581–0x67F · Configuration');
+ $('ev').innerHTML=s.events.length?s.events.map(e=>`<div class="e k-${e.kind}"><i class="mk"></i><div><div class="t"><b>${esc(e.who)}</b> · ${esc(e.text)}</div><div class="d">${esc(e.detail)}</div></div>
+  <div class="x"><span class="kc">${esc(e.label)}</span><span class="id">${esc(e.id)}</span></div></div>`).join(''):'<div class="empty">Waiting for events</div>';
+ const up=s.nodes.filter(n=>!n.lost).length;
+ $('stl').innerHTML=`<b>${up}</b> of <b>${s.nodes.length}</b> nodes alive · Stream <b>${chk?(q.lost?fmt(q.lost)+' lost':'0 lost'):'idle'}</b>`;
  draw(s);
 }
-fetch('info').then(r=>r.json()).then(i=>{document.getElementById('src').textContent=i.source;const m=document.getElementById('mode');m.textContent=i.mode;m.className='mode '+(i.mode=='LIVE'?'live':'')});
-const es=new EventSource('events');es.onmessage=e=>render(JSON.parse(e.data));
+function draw(s){
+ const cv=$('tl'),d=window.devicePixelRatio||1,W=cv.clientWidth,H=236,L=170,R=W-14,top=6,bot=H-22;
+ if(cv.width!=Math.round(W*d)||cv.height!=Math.round(H*d)){cv.width=Math.round(W*d);cv.height=Math.round(H*d)}
+ const g=cv.getContext('2d');g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,W,H);
+ const X=a=>L+(R-L)*(1+a/10);
+ g.strokeStyle=css('--line');g.lineWidth=1;
+ for(let i=0;i<=10;i++){const x=Math.round(X(i-10))+.5;g.beginPath();g.moveTo(x,top);g.lineTo(x,bot);g.stroke()}
+ g.font='500 10.5px "JetBrains Mono"';g.fillStyle=css('--dim');g.textBaseline='alphabetic';
+ g.textAlign='left';g.fillText('−10 s',L,H-6);g.textAlign='right';g.fillText('Now',R,H-6);g.textAlign='left';
+ const rows=Math.max(1,s.nodes.length),rh=Math.min(96,(bot-top)/rows);
+ s.nodes.forEach((n,r)=>{
+  const y0=top+r*rh+6,h=rh-12,ym=y0+h/2;
+  g.fillStyle='rgba(4,10,22,.55)';g.beginPath();g.roundRect(L,y0,R-L,h,8);g.fill();
+  g.textBaseline='middle';g.fillStyle=css('--text');g.font='600 13px Inter';g.fillText(n.name,0,ym-8);
+  g.fillStyle=css('--mute');g.font='500 10.5px "JetBrains Mono"';g.fillText(`NODE ${n.id} · ${n.cid}`,0,ym+9);
+  const tk=s.ticks.filter(t=>t[1]==n.id),lim=Math.max(3*((n.period_ms||100)/1000),0.3);
+  const gap=(a,b)=>{const x1=Math.max(L,X(a)),x2=Math.min(R,X(b));if(x2<=x1)return;
+   g.fillStyle='rgba(255,77,109,.16)';g.fillRect(x1,y0,x2-x1,h);g.strokeStyle='rgba(255,77,109,.7)';g.setLineDash([4,4]);
+   g.beginPath();g.moveTo(x1,y0);g.lineTo(x1,y0+h);g.moveTo(x2,y0);g.lineTo(x2,y0+h);g.stroke();g.setLineDash([]);
+   if(x2-x1>96){g.fillStyle=css('--bad');g.font='600 11px Inter';g.textAlign='center';g.fillText('No Heartbeat',(x1+x2)/2,ym);g.textAlign='left'}};
+  for(let i=1;i<tk.length;i++)if(tk[i][0]-tk[i-1][0]>lim)gap(tk[i-1][0],tk[i][0]);
+  if(n.lost&&tk.length)gap(tk[tk.length-1][0],0);
+  tk.forEach(t=>{const x=X(t[0]);if(x<L)return;const c=css(SC[t[2]]||'--mute');g.fillStyle=c;
+   if(t[2]==0){g.shadowColor=c;g.shadowBlur=10;g.fillRect(x-2,y0+2,4,h-4);g.shadowBlur=0;
+    g.font='600 10.5px Inter';g.fillText('Boot-up',x+6,y0+10)}
+   else{const bh=h*.5;g.beginPath();g.roundRect(x-1.25,ym-bh/2,2.5,bh,1.25);g.fill()}});
+ });
+}
+fetch('info').then(r=>r.json()).then(i=>{INFO=i;build();
+ $('src').textContent=i.source;const m=$('mode');m.className='pill mode '+(i.mode=='LIVE'?'live':'replay');m.querySelector('span').textContent=i.mode=='LIVE'?'Live':'Replay';
+ $('subt').textContent=`${i.iface} / CANopen / Sequence Stream ${i.seq_id} / Host Observer`;
+ document.fonts.ready.then(()=>{const es=new EventSource('events');es.onmessage=e=>render(JSON.parse(e.data))});
+});
 </script></body></html>"""
+
+
+FONT_FILES = {"inter-400.woff2", "inter-600.woff2", "inter-display-700.woff2", "jetbrains-mono-500.woff2"}
 
 
 def main():
@@ -298,27 +521,37 @@ def main():
     ap.add_argument("--save", help="live mode: also append every frame to this file (cancap.py format)")
     ap.add_argument("--seq-id", default="200", help="CAN id (hex) of the sequence-numbered stream (default 200)")
     ap.add_argument("--name", action="append", default=[], metavar="N=TEXT",
-                    help="label node N (default: 4='ECU on QNX (node 4)', 1='tester on Linux (node 1)')")
+                    help="label node N (default: 4='QNX ECU', 1='Linux Tester')")
     a = ap.parse_args()
     if bool(a.iface) == bool(a.replay):
         ap.error("give either IFACE or --replay FILE")
-    names = {4: "ECU on QNX (node 4)", 1: "tester on Linux (node 1)"}
+    if a.speed <= 0:
+        ap.error("--speed must be above 0")
+    names = {k: dict(v) for k, v in NODES.items()}
     for x in a.name:
         k, _, v = x.partition("=")
-        names[int(k)] = v
+        names.setdefault(int(k), {"sub": "CANopen node"})["title"] = v
     seq_id = int(a.seq_id, 16)
-    holder = {"bus": Bus(seq_id, names), "clock": None}
-    info = {"mode": "REPLAY" if a.replay else "LIVE", "source": (f"replay of {a.replay} x{a.speed:g}" if a.replay else f"host interface {a.iface}")}
+    holder = {"run": (Bus(seq_id, names), lambda: 0.0)}
+    iface = a.iface
     if a.replay:
-        threading.Thread(target=replay, args=(lambda: Bus(seq_id, names), holder, a.replay, a.speed), daemon=True).start()
+        with open(a.replay, errors="replace") as f:
+            iface = next((r[4] for r in map(parse_line, f) if r and r[4]), "replay")
+    info = {"mode": "REPLAY" if a.replay else "LIVE", "iface": iface, "seq_id": f"0x{seq_id:03X}",
+            "source": (f"Replay of {pathlib.Path(a.replay).name} at {a.speed:g}x" if a.replay else f"Live on {a.iface}"),
+            "vms": VMS, "names": {str(k): v for k, v in names.items()}}
+    if a.replay:
+        threading.Thread(target=guarded, args=(replay, lambda: Bus(seq_id, names), holder, a.replay, a.speed),
+                         daemon=True).start()
     else:
-        holder["clock"] = lambda: time.clock_gettime(time.CLOCK_MONOTONIC)
-        threading.Thread(target=live, args=(holder["bus"], a.iface, a.save), daemon=True).start()
+        s = open_can(a.iface)        # fails here, before the page starts, if the interface is missing
+        holder["run"] = (holder["run"][0], lambda: time.clock_gettime(time.CLOCK_MONOTONIC))
+        threading.Thread(target=guarded, args=(live, holder["run"][0], s, a.iface, a.save), daemon=True).start()
 
     def ticker():   # liveness and snapshots run here, so LOST is detected even with no page open
         while True:
-            clock = holder["clock"]
-            holder["snap"] = json.dumps(holder["bus"].tick(clock() if clock else 0.0)).encode()
+            bus, clock = holder["run"]
+            holder["snap"] = json.dumps(bus.tick(clock())).encode()
             time.sleep(0.05)
     threading.Thread(target=ticker, daemon=True).start()
 
@@ -336,6 +569,8 @@ def main():
         def do_GET(self):
             if self.path == "/":
                 self.send(PAGE.encode(), "text/html; charset=utf-8")
+            elif self.path.startswith("/fonts/") and self.path[7:] in FONT_FILES:
+                self.send((FONTS / self.path[7:]).read_bytes(), "font/woff2")
             elif self.path == "/info":
                 self.send(json.dumps(info).encode(), "application/json")
             elif self.path == "/events":

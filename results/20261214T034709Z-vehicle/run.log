@@ -1,0 +1,91 @@
+2026-12-14 03:47:09.682Z === virtual-vehicle CI: ECU = CANopenNode on QNX (node 4), tester = CANopenNode on Linux (node 1)
+2026-12-14 03:47:09.693Z repo f485833 (with local changes)
+2026-12-14 03:47:10.150Z QNX: QNX 8.0.0, 2 vCPUs; Linux: 7.3.8
+2026-12-14 03:47:10.954Z ECU binary: b090bc581202c3fb canopend.qnx-x86_64
+2026-12-14 03:47:10.956Z + tester: canopend -i 1 -c local-/tmp/CO_command_socket can0
+  cocomm "1 w 0x1017 0 u16 100" -> [1] OK
+2026-12-14 03:47:13.358Z + ECU: on -p 10 canopend  -i 4 -s /tmp/od4- can0
+  cocomm "4 w 0x1017 0 u16 100" -> [1] OK
+  cocomm "4 w 0x1016 1 u32 0x0001012C" -> [1] OK
+  cocomm "4 w 0x1010 1 vs save" -> [1] OK
+2026-12-14 03:47:15.555Z + ECU: on -p 10 canopend  -i 4 -s /tmp/od4- can0
+  cocomm "4 r 0x1017 0 u16" -> [1] 100
+  cocomm "4 r 0x1016 1 u32" -> [1] 65836
+  cocomm "4 r 0x1001 0 u8" -> [1] 0
+2026-12-14 03:47:17.548Z PASS setup.restart: parameters stored on QNX survived an ECU restart (0x1017=100, 0x1016:1=65836), error register 0, ECU operational
+2026-12-14 03:47:17.550Z --- case nmt-start
+  cocomm "4 preop" -> [1] OK
+  cocomm "5 start" -> [1] OK
+    FAIL nmt-start: node 4 never reported operational (0x05): NMT start went only to node(s) [5] 
+2026-12-14 03:47:19.296Z PASS nmt-start.negative-control: check failed as it must: FAIL nmt-start: node 4 never reported operational (0x05): NMT start went only to node(s) [5] 
+  cocomm "4 start" -> [1] OK
+    PASS nmt-start: NMT start -> heartbeat 0x05 in 1.4 ms (limit 150.0 ms) 
+2026-12-14 03:47:23.094Z PASS nmt-start: PASS nmt-start: NMT start -> heartbeat 0x05 in 1.4 ms (limit 150.0 ms) 
+    PASS hb-period: 36 heartbeats in 3.0 s, gap median 101.2 ms, max 102.2 ms including capture edges (limit 150.0 ms) 
+2026-12-14 03:47:23.194Z PASS nmt-start.hb-period: PASS hb-period: 36 heartbeats in 3.0 s, gap median 101.2 ms, max 102.2 ms including capture edges (limit 150.0 ms) 
+2026-12-14 03:47:23.196Z --- case sdo
+  cocomm "4 w 0x1006 0 u32 466417682" -> [1] OK
+  cocomm "4 r 0x1006 0 u32" -> [1] 466417682
+  cocomm "4 w 0x1006 0 u32 596010744" -> [1] OK
+  cocomm "4 r 0x1006 0 u32" -> [1] 596010744
+  cocomm "4 w 0x1006 0 u32 741194523" -> [1] OK
+  cocomm "4 r 0x1006 0 u32" -> [1] 741194523
+  cocomm "4 w 0x1006 0 u32 656879025" -> [1] OK
+  cocomm "4 r 0x1006 0 u32" -> [1] 656879025
+  cocomm "4 w 0x1006 0 u32 794870250" -> [1] OK
+  cocomm "4 r 0x1006 0 u32" -> [1] 794870250
+  cocomm "4 w 0x1006 0 u32 977585760" -> [1] OK
+  cocomm "4 r 0x1006 0 u32" -> [1] 977585760
+  cocomm "4 w 0x1006 0 u32 32627268" -> [1] OK
+  cocomm "4 r 0x1006 0 u32" -> [1] 32627268
+  cocomm "4 w 0x1006 0 u32 525759146" -> [1] OK
+  cocomm "4 r 0x1006 0 u32" -> [1] 525759146
+  cocomm "4 w 0x1006 0 u32 308817433" -> [1] OK
+  cocomm "4 r 0x1006 0 u32" -> [1] 308817433
+  cocomm "4 w 0x1006 0 u32 714608193" -> [1] OK
+  cocomm "4 r 0x1006 0 u32" -> [1] 714608193
+  cocomm "4 w 0x1006 0 u32 0" -> [1] OK
+2026-12-14 03:47:24.207Z PASS sdo.values: 10 random values written to 0x1006 and read back equal
+    PASS sdo-rtt: 21 SDO round trips (expected 21), median 1.1 ms, max 1.8 ms (limit 100.0 ms), unanswered 0 
+2026-12-14 03:47:24.303Z PASS sdo.rtt: PASS sdo-rtt: 21 SDO round trips (expected 21), median 1.1 ms, max 1.8 ms (limit 100.0 ms), unanswered 0 
+  cocomm "4 w 0x1000 0 u32 0x12345678" -> [1] ERROR:0x06010002 #Attempt to write a read only object.
+2026-12-14 03:47:24.372Z PASS sdo.negative-control: write to read-only 0x1000 refused as it must: [1] ERROR:0x06010002 #Attempt to write a read only object.
+2026-12-14 03:47:24.375Z --- case hb-loss
+    FAIL hb-loss: no EMCY 0x8130 (heartbeat consumer) from node 4 
+2026-12-14 03:47:26.361Z PASS hb-loss.negative-control: check failed as it must: FAIL hb-loss: no EMCY 0x8130 (heartbeat consumer) from node 4 
+  cocomm "1 w 0x1017 0 u16 0" -> [1] OK
+    PASS hb-loss: last node-1 heartbeat -> EMCY 0x8130 in 305.2 ms (consumer time 300.0 ms, limit 400.0 ms; reaction after timeout 5.2 ms); pre-operational heartbeat 0.5 ms after EMCY 
+2026-12-14 03:47:28.363Z PASS hb-loss: PASS hb-loss: last node-1 heartbeat -> EMCY 0x8130 in 305.2 ms (consumer time 300.0 ms, limit 400.0 ms; reaction after timeout 5.2 ms); pre-operational heartbeat 0.5 ms after EMCY 
+  cocomm "1 w 0x1017 0 u16 100" -> [1] OK
+  cocomm "4 start" -> [1] OK
+2026-12-14 03:47:29.304Z --- case recovery
+    FAIL recovery: resumed 7.0 ms after the link-up marker, safe state 0x7F, but no NMT command was sent: node stays pre-operational 
+2026-12-14 03:47:34.290Z PASS recovery.negative-control: check failed as it must: FAIL recovery: resumed 7.0 ms after the link-up marker, safe state 0x7F, but no NMT command was sent: node stays pre-operational 
+  cocomm "4 reset comm" -> [1] OK
+  cocomm "4 reset comm" -> [1] OK
+    PASS recovery: off the bus for the whole outage; heartbeats resumed 14.3 ms after the link-up marker in safe state 0x7F; boot-up 12.5 ms and operational 103.9 ms after NMT reset communication 
+2026-12-14 03:47:39.733Z PASS recovery: PASS recovery: off the bus for the whole outage; heartbeats resumed 14.3 ms after the link-up marker in safe state 0x7F; boot-up 12.5 ms and operational 103.9 ms after NMT reset communication 
+2026-12-14 03:47:39.736Z --- case ecu-restart
+2026-12-14 03:47:40.414Z + ECU: on -p 10 canopend  -i 4 -s /tmp/od4- can0
+  cocomm "1 w 0x1016 1 u32 0x0004012C" -> [1] OK
+  cocomm "1 w 0x1016 1 u32 0" -> [1] OK
+    FAIL ecu-restart: no boot-up from node 4 after the kill: nothing restarted it 
+2026-12-14 03:47:43.806Z PASS ecu-restart.negative-control: check failed as it must: FAIL ecu-restart: no boot-up from node 4 after the kill: nothing restarted it 
+2026-12-14 03:47:44.635Z + ECU: canopend -i 4 under /tmp/ecu-supervisor.sh (respawn loop)
+  cocomm "1 w 0x1016 1 u32 0x0004012C" -> [1] OK
+  cocomm "1 w 0x1016 1 u32 0" -> [1] OK
+    PASS ecu-restart: node 4 killed (SIGKILL); node 1 reported the heartbeat loss (EMCY 0x8130); 1 boot-up from the restarted process; operational again with no NMT command, heartbeat at its stored period (23 heartbeats, no gap over 150.0 ms); node 1 cleared the error; node 1's heartbeat never stopped (44 heartbeats, no gap over 150.0 ms) 
+2026-12-14 03:47:50.517Z PASS ecu-restart: PASS ecu-restart: node 4 killed (SIGKILL); node 1 reported the heartbeat loss (EMCY 0x8130); 1 boot-up from the restarted process; operational again with no NMT command, heartbeat at its stored period (23 heartbeats, no gap over 150.0 ms); node 1 cleared the error; node 1's heartbeat never stopped (44 heartbeats, no gap over 150.0 ms) 
+2026-12-14 03:47:52.179Z --- case rt-load
+2026-12-14 03:47:52.856Z + ECU: on -p 25 canopend -p 26 -i 4 -s /tmp/od4- can0
+load: 2 busy loops at prio 15: 2039831 2039832
+load: 2 busy loops still running at the end
+    PASS hb-period: 57 heartbeats in 5.2 s, gap median 101.1 ms, max 102.6 ms including capture edges (limit 150.0 ms) 
+2026-12-14 03:47:59.814Z PASS rt-load: PASS hb-period: 57 heartbeats in 5.2 s, gap median 101.1 ms, max 102.6 ms including capture edges (limit 150.0 ms) 
+2026-12-14 03:48:00.493Z + ECU: on -p 10 canopend -p 11 -i 4 -s /tmp/od4- can0
+load: 2 busy loops at prio 15: 2228247 2228248
+load: 2 busy loops still running at the end
+    FAIL hb-period: 8 heartbeats in 5.2 s, gap median 100.9 ms, max 5068.7 ms including capture edges (limit 150.0 ms) 
+2026-12-14 03:48:07.461Z PASS rt-load.negative-control: check failed as it must: FAIL hb-period: 8 heartbeats in 5.2 s, gap median 100.9 ms, max 5068.7 ms including capture edges (limit 150.0 ms) 
+junit: 15 tests, 0 failures -> results/20261214T034709Z-vehicle/junit.xml
+2026-12-14 03:48:07.992Z === done: results/20261214T034709Z-vehicle (0 failed)

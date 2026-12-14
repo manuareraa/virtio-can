@@ -1,0 +1,23 @@
+canopend[276]: CANopen device, Node ID = 0x00, starting
+canopend[276]: CANopen command interface on local socket "/tmp/CO_command_socket" started
+canopend[276]: CAN Interface "can0" RX buffer set to 477 messages (212992 Bytes)
+canopend[276]: CANopen NMT state changed to: "initializing" (0)
+canopend[276]: CANopen device, Node ID = 0x01, communication reset
+canopend[276]: CANopen device, Node ID = 0x01, running ...
+canopend[276]: CANopen NMT state changed to: "pre-operational" (127)
+canopend[276]: CANopen Emergency message from node 0x01: errorCode=0x5000, errorRegister=0x01, errorBit=0x2F, infoCode=0x00000014
+canopend[276]: CANopen Emergency message from node 0x04: errorCode=0x5000, errorRegister=0x01, errorBit=0x2F, infoCode=0x00000014
+canopend[276]: CANopen Emergency message from node 0x04: errorCode=0x8130, errorRegister=0x10, errorBit=0x1B, infoCode=0x00000000
+canopend[276]: CANopen Emergency message from node 0x04: errorCode=0x0000, errorRegister=0x00, errorBit=0x1B, infoCode=0x00000000
+canopend[276]: CANopen Emergency message from node 0x04: errorCode=0x0000, errorRegister=0x10, errorBit=0x1B, infoCode=0x00000000
+canopend[276]: CANopen Emergency message from node 0x04: errorCode=0x0000, errorRegister=0x10, errorBit=0x1B, infoCode=0x00000000
+canopend[276]: CANopen Remote node ID = 0x04 (index = 0): NMT state changed to: "operational" (5)
+canopend[276]: CANopen Remote node ID = 0x04 (index = 0): NMT state changed to: "unknown" (-1)
+canopend[276]: CANopen Emergency message from node 0x01: errorCode=0x8130, errorRegister=0x11, errorBit=0x1B, infoCode=0x00000000
+canopend[276]: CANopen Emergency message from node 0x01: errorCode=0x0000, errorRegister=0x01, errorBit=0x1B, infoCode=0x00000000
+canopend[276]: CANopen Remote node ID = 0x04 (index = 0): NMT state changed to: "operational" (5)
+canopend[276]: CANopen Remote node ID = 0x04 (index = 0): NMT state changed to: "unknown" (-1)
+canopend[276]: CANopen Emergency message from node 0x01: errorCode=0x8130, errorRegister=0x11, errorBit=0x1B, infoCode=0x00000000
+canopend[276]: CANopen Remote node ID = 0x04 (index = 0): NMT state changed to: "initializing" (0)
+canopend[276]: CANopen Remote node ID = 0x04 (index = 0): NMT state changed to: "operational" (5)
+canopend[276]: CANopen Emergency message from node 0x01: errorCode=0x0000, errorRegister=0x01, errorBit=0x1B, infoCode=0x00000000

@@ -33,7 +33,7 @@ lnx() { scripts/run-linux-guest.sh sh "$*" | tr -d '\r'; }
 co() { lnx "cocomm \"$*\" 2>&1" | sed 's/\x1b\[[0-9;]*m//g' | grep -v '^$' | tee -a "$LOG"; }
 BV=""
 cleanup() {
-	qnx 'touch /tmp/ecu-stop; slay -f vcantool; slay -f canopend' >/dev/null 2>&1 || true
+	qnx 'touch /tmp/ecu-stop; slay -f vcantool; slay -f canopend; sleep 1.5; slay -f canopend' >/dev/null 2>&1 || true
 	lnx 'p=$(pidof canopend); [ -n "$p" ] && kill $p' >/dev/null 2>&1 || true
 	[ -n "$BV" ] && kill "$BV" 2>/dev/null
 	log "stopped; capture: $OUT/candump-demo.log"
@@ -45,14 +45,14 @@ case $(scripts/run-qnx-guest.sh status) in *"qnx-qemu running"*"vhu-qnx running"
 case $(scripts/run-linux-guest.sh status) in *"lnx-qemu running"*"vhu-lnx running"*) ;; *) echo "Linux guest not running: run scripts/ci-vehicle.sh first" >&2; exit 2 ;; esac
 qnx 'test -x /tmp/canopend' || { echo "no /tmp/canopend on QNX: run scripts/ci-vehicle.sh first" >&2; exit 2; }
 
-qnx 'touch /tmp/ecu-stop; slay -f vcantool >/dev/null 2>&1; slay -f canopend >/dev/null 2>&1; ifconfig can0 mtu 72 up; true'
+qnx 'touch /tmp/ecu-stop; slay -f vcantool >/dev/null 2>&1; slay -f canopend >/dev/null 2>&1; sleep 1.5; slay -f canopend >/dev/null 2>&1; ifconfig can0 mtu 72 up; true'
 log "+ tester on Linux: canopend -i $TESTER"
 lnx "p=\$(pidof canopend); [ -n \"\$p\" ] && kill \$p; sleep 0.5; setsid canopend -i $TESTER -s /tmp/od1- -c local-/tmp/CO_command_socket can0 > /tmp/tester.log 2>&1 < /dev/null &" >/dev/null
 sleep 1
 co "$TESTER w 0x1017 0 u16 $HB_MS" >/dev/null
 
 log "+ ECU on QNX: canopend -i $ECU under a respawn loop (/tmp/ecu-supervisor.sh)"
-qnx "sleep 1.2; rm -f /tmp/ecu-stop; cat > /tmp/ecu-supervisor.sh" <<-EOF
+qnx "rm -f /tmp/ecu-stop; cat > /tmp/ecu-supervisor.sh" <<-EOF
 	while [ ! -f /tmp/ecu-stop ]; do
 		on -p 10 ./canopend -i $ECU -s /tmp/od4- can0 >> /tmp/ecu.log 2>&1
 		echo "supervisor: canopend exited, restarting" >> /tmp/ecu.log

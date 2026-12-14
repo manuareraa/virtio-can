@@ -66,7 +66,7 @@ cap_start() { python3 scripts/cancap.py "$BUS" > "$OUT/candump-$1.log" 2>&1 & CA
 cap_stop() { T1=$(now); sleep 0.3; [ -n "$CAP" ] && kill "$CAP" 2>/dev/null; wait "$CAP" 2>/dev/null; CAP=""; }
 cleanup() {
 	cap_stop
-	qnx 'touch /tmp/ecu-stop; for p in $(cat /tmp/vehicle-hogs.pids 2>/dev/null); do kill $p; done; rm -f /tmp/vehicle-hogs.pids; slay -f canopend' >/dev/null 2>&1 || true
+	qnx 'touch /tmp/ecu-stop; for p in $(cat /tmp/vehicle-hogs.pids 2>/dev/null); do kill $p; done; rm -f /tmp/vehicle-hogs.pids; slay -f canopend; sleep 1.5; slay -f canopend' >/dev/null 2>&1 || true
 	lnx 'p=$(pidof canopend); [ -n "$p" ] && kill $p' >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -212,7 +212,7 @@ expect_pass recovery "$t" check recovery "$OUT/candump-recovery.log" $ECU $w 100
 # heartbeat never stops. Pass/fail and counts only: no restart time is measured or published (the
 # restart path runs QNX components). Control: the same kill with no supervisor must FAIL.
 ecu_supervised() {  # start the ECU under the respawn loop (1 s back-off between restarts)
-	qnx "slay -f canopend >/dev/null 2>&1; sleep 0.5; rm -f /tmp/ecu-stop; cat > /tmp/ecu-supervisor.sh" <<-EOF
+	qnx "touch /tmp/ecu-stop; slay -f canopend >/dev/null 2>&1; sleep 1.5; slay -f canopend >/dev/null 2>&1; rm -f /tmp/ecu-stop; cat > /tmp/ecu-supervisor.sh" <<-EOF
 		while [ ! -f /tmp/ecu-stop ]; do
 			on -p 10 ./canopend -i $ECU -s /tmp/od4- can0 >> /tmp/ecu.log 2>&1
 			echo "supervisor: canopend exited, restarting" >> /tmp/ecu.log
@@ -241,9 +241,9 @@ restart_run() {
 	echo "$k $T1"
 }
 log "--- case ecu-restart"
-t=$(now); read -r k t1 <<< "$(restart_run ecu-restart-control 0)"
+t=$(now); read -r k t1 <<< "$(restart_run ecu-restart-control 0)"; [ -n "$t1" ] || { k=0; t1=0; }   # a failed run must not shift the arguments
 expect_fail ecu-restart.negative-control "$t" "no boot-up" check ecu-restart "$OUT/candump-ecu-restart-control.log" $ECU $TESTER "$k" 150 "$t1"
-t=$(now); read -r k t1 <<< "$(restart_run ecu-restart 1)"
+t=$(now); read -r k t1 <<< "$(restart_run ecu-restart 1)"; [ -n "$t1" ] || { k=0; t1=0; }
 expect_pass ecu-restart "$t" check ecu-restart "$OUT/candump-ecu-restart.log" $ECU $TESTER "$k" 150 "$t1"
 supervisor_stop
 

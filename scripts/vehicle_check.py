@@ -195,8 +195,8 @@ def ecu_restart(dump, node, peer, kill_t, max_gap_ms, t1):
     if not lost:
         done(False, "ecu-restart", f"node {peer} did not report the heartbeat loss (no EMCY 0x8130 timeout before the boot-up)")
     after = [(t, s) for t, s in h if t > tb]
-    if not [1 for t, s in after if s == 0x05]:
-        done(False, "ecu-restart", f"node {node} sent a boot-up but never reported operational (0x05) again")
+    if not after or after[-1][1] != 0x05:
+        done(False, "ecu-restart", f"node {node} sent a boot-up but was not operational (0x05) at the end of the capture")
     if [1 for t, i, d in fr if i == 0 and len(d) == 2 and d[1] in (0, node) and t > tl]:
         raise TestError(f"an NMT command to node {node} was sent after the kill: the case needs a restart with no command")
     cleared = [t for t, i, d in fr if i == 0x80 + peer and len(d) == 8 and d[:2] == b"\x00\x00" and d[3] == 0x1B and t > tb]
@@ -207,7 +207,7 @@ def ecu_restart(dump, node, peer, kill_t, max_gap_ms, t1):
     if big * 1000 > max_gap_ms:
         done(False, "ecu-restart", f"after the restart the heartbeat is not back to its stored period: a gap exceeds {max_gap_ms:g} ms")
     pt = [t for t, s in ph]
-    if len(pt) < 2 or max(b - a for a, b in zip(pt, pt[1:])) * 1000 > max_gap_ms:
+    if len(pt) < 2 or max([b - a for a, b in zip(pt, pt[1:])] + [pt[0] - fr[0][0], t1 - pt[-1]]) * 1000 > max_gap_ms:
         done(False, "ecu-restart", f"node {peer}'s own heartbeat was interrupted (gap over {max_gap_ms:g} ms): the rest of the bus was affected")
     done(True, "ecu-restart",
          f"node {node} killed (SIGKILL); node {peer} reported the heartbeat loss (EMCY 0x8130); 1 boot-up from the restarted "

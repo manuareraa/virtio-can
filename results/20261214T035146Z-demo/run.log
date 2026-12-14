@@ -1,0 +1,15 @@
+2026-12-14 03:51:46.725Z + tester on Linux: canopend -i 1
+[1] OK
+2026-12-14 03:51:48.303Z + ECU on QNX: canopend -i 4 under a respawn loop (/tmp/ecu-supervisor.sh)
+[1] OK
+[1] OK
+[1] OK
+[1] OK
+[1] OK
+busview: host interface vcbus0 -> http://127.0.0.1:8088/
+2026-12-14 03:51:52.946Z web view: http://127.0.0.1:8088/  (live on vcbus0, capture results/20261214T035146Z-demo/candump-demo.log)
+2026-12-14 03:51:52.949Z + stream on QNX: vcantool can0 flood -i 200 -r 100 (sequence-numbered, checked by the web view)
+2026-12-14 03:51:53.084Z scenario: ECU killed at 15 s, end at 35 s
+2026-12-14 03:52:08.068Z + kill the ECU process: slay -s KILL canopend
+2026-12-14 03:52:28.301Z scenario done; web view still live at http://127.0.0.1:8088/ until Ctrl-C
+2026-12-14 03:52:39.089Z stopped; capture: results/20261214T035146Z-demo/candump-demo.log
