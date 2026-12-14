@@ -448,12 +448,12 @@ also passed 15 of 15. Earlier runs without the restart case:
 
 | Case | What is checked on the bus | Result | Negative control |
 |---|---|---|---|
-| NMT start | tester sends NMT start; ECU heartbeat shows operational; heartbeat every 100 ms | operational 1.7 ms after NMT start; heartbeat gaps median 101.2 ms, max 102.2 ms | NMT start sent to node 5: node 4 must stay pre-operational |
-| SDO round trip | 10 random 32-bit writes to object 0x1006, each read back; every request answered | 21 of 21 answered, median 0.8 ms, max 1.5 ms; all 10 values read back equal | write to read-only 0x1000 must be refused with abort 0x06010002 |
-| Heartbeat loss | tester stops its heartbeat; ECU must send EMCY 0x8130 after its 300 ms consumer time and drop to pre-operational | EMCY 304.5 ms after the last tester heartbeat (4.5 ms after the consumer time); pre-operational 0.1 ms later | no heartbeat loss: no EMCY may appear |
-| Link loss and recovery | `can0` taken down for 2 s on QNX; ECU must go silent, come back in its safe state (pre-operational), and run again after NMT reset communication | no heartbeat during the outage; back in pre-operational right at link-up; operational 103.9 ms after reset communication | no NMT command after the outage: the ECU must stay in its safe state |
-| ECU crash and supervised restart | the ECU process on QNX is killed (SIGKILL) under a respawn loop; the tester (consumer time 300 ms) must report the loss with EMCY 0x8130; exactly one boot-up; the ECU must come back operational on its own (stored parameters, no NMT command) with its 100 ms heartbeat; the tester must clear the error; the tester's own heartbeat must never stop | the tester reported EMCY 0x8130; 1 boot-up; operational again with no NMT command, 22 heartbeats, no gap over 150 ms; the tester cleared the error; its own heartbeat never stopped (45 heartbeats). Pass/fail and counts only | no supervisor: the killed ECU must not come back (no boot-up) |
-| Priority plan under load | one busy loop per vCPU at priority 15; ECU at priority 25; heartbeat gaps stay under 150 ms | 56 heartbeats in 5.2 s, max gap 132.5 ms | ECU at priority 10, below the load: heartbeats must stall |
+| NMT start | Tester sends NMT start; ECU heartbeat shows operational; heartbeat every 100 ms | Operational 1.7 ms after NMT start; heartbeat gaps median 101.2 ms, max 102.2 ms | NMT start sent to node 5: node 4 must stay pre-operational |
+| SDO round trip | 10 random 32-bit writes to object 0x1006, each read back; every request answered | 21 of 21 answered, median 0.8 ms, max 1.5 ms; all 10 values read back equal | Write to read-only 0x1000 must be refused with abort 0x06010002 |
+| Heartbeat loss | Tester stops its heartbeat; ECU must send EMCY 0x8130 after its 300 ms consumer time and drop to pre-operational | EMCY 304.5 ms after the last tester heartbeat (4.5 ms after the consumer time); pre-operational 0.1 ms later | No heartbeat loss: no EMCY may appear |
+| Link loss and recovery | `can0` taken down for 2 s on QNX; ECU must go silent, come back in its safe state (pre-operational), and run again after NMT reset communication | No heartbeat during the outage; heartbeats resumed in pre-operational 38.9 ms after link-up; operational 103.9 ms after reset communication | No NMT command after the outage: the ECU must stay in its safe state |
+| ECU crash and supervised restart | The ECU process on QNX is killed (SIGKILL) under a respawn loop; the tester (consumer time 300 ms) must report the loss with EMCY 0x8130; exactly one boot-up; the ECU must come back operational on its own (stored parameters, no NMT command) with its 100 ms heartbeat; the tester must clear the error; the tester's own heartbeat must never stop | The tester reported EMCY 0x8130; 1 boot-up; operational again with no NMT command, 22 heartbeats, no gap over 150 ms; the tester cleared the error; its own heartbeat never stopped (45 heartbeats). Pass/fail and counts only | No supervisor: the killed ECU must not come back (no boot-up) |
+| Priority plan under load | One busy loop per vCPU at priority 15; ECU at priority 25; heartbeat gaps stay under 150 ms | 56 heartbeats in 5.2 s, max gap 132.5 ms | ECU at priority 10, below the load: heartbeats must stall |
 
 What it shows:
 
@@ -470,7 +470,7 @@ What it shows:
   stored settings, goes operational without help, and the peer clears the
   error. The case reports pass/fail and counts, not a restart time.
 - **The priority plan is testable in CI.** With the ECU above the load its
-  heartbeat keeps a 104.5 ms worst gap; put it below the load and the
+  heartbeat keeps a 132.5 ms worst gap (limit 150 ms); put it below the load and the
   heartbeat stops for 5.1 s (the whole load window), so the check fails. A
   wrong priority plan becomes a red CI job.
 
@@ -478,7 +478,7 @@ Honest notes:
 
 - **The shim.** CANopenLinux uses Linux-only event calls (`epoll`,
   `eventfd`, `timerfd`). [`compat/qnx/`](compat/qnx/) is our own declared
-  shim, original code under Apache-2.0: 510 lines in total, of which
+  shim, original code under Apache-2.0: about 510 lines (including the Makefile), of which
   `qnx_compat.c` is 344 and the rest are small headers. It provides those
   calls on QNX with `poll()` and self-connected sockets. Its `setsockopt`
   wrapper accepts `SO_RXQ_OVFL` and `SO_TIMESTAMPING` and ignores them with a
@@ -500,7 +500,9 @@ Honest notes:
   intervals; the stricter checks caught it.
 - **Timing.** The QNX guest runs under QEMU/KVM on a general-purpose host, so
   these timings show behaviour inside the guest, not hard real-time
-  guarantees. Numbers are from one machine.
+  guarantees. Numbers are from one machine. They are timings of our test path
+  and a third-party stack, not a benchmark of QNX components, and not a
+  QNX-versus-Linux comparison.
 - **The supervisor is ours.** Our QNX test image has no System Launch and
   Monitor (SLM) or High Availability Manager (HAM), so the restart case uses
   a five-line shell respawn loop that waits 1 s before each restart. SLM and
@@ -517,17 +519,18 @@ stream (the 64-bit counter `vcantool flood` puts in each frame) with lost,
 duplicate and out-of-order counts. It listens on the host's `vcbus0`, as a
 neutral observer, and binds to `127.0.0.1` only.
 It has four panels: the bus topology (the two VMs, each node's state ring and
-the drivers under them), bus health counters, a heartbeat timeline for the
-last 10 s, and a decoded event log. Fonts are Inter and JetBrains Mono,
+the drivers under them), bus health counters, a heartbeat timeline (the last
+80 heartbeats per node, evenly spaced, with gaps drawn as fixed-width
+breaks, so it shows order, not time), and a decoded event log. Fonts are Inter and JetBrains Mono,
 bundled in `scripts/fonts/` under the SIL Open Font License, so it works
 offline.
 
 ![busview during the ECU restart](docs/img/busview-ecu-restart.png)
 
-*A recorded demo run replayed in the view: the gap in the ECU's heartbeat
-(it includes our respawn loop's 1 s wait), its boot-up (blue), the tester's
+*A recorded demo run replayed in the view: the break in the ECU's heartbeat,
+its boot-up (blue), the tester's
 EMCY 0x8130 and its "error cleared", and the stream from QNX with 0 lost. The
-page shows states and counts, not times.*
+page and its data feed carry states and counts; no restart time is shown.*
 
 Run it live (after one `scripts/ci-vehicle.sh` run, with both guests up):
 
@@ -570,7 +573,7 @@ Latest run: **23 passed, 0 failed**
 Regression check after these driver changes (same image, patched backend):
 `scripts/ci-check.sh` PASS, 10,000 frames each way, 0 lost
 ([log](results/20261211T073833Z-conformance/regression-ci-check.log)), and the
-virtual-vehicle suite 13/13
+virtual-vehicle suite 13/13 (13 cases at that date; the restart cases came later)
 ([`20261211T074125Z-vehicle`](results/20261211T074125Z-vehicle/summary.md)).
 
 Not covered: a configuration-change interrupt for bus-off (the backend's vhost
@@ -698,8 +701,8 @@ Two entries build fleets of QNX virtual ECUs: HANGAR (QNX microVMs with its
 own VIRTIO block, network and serial drivers, a hundred virtual ECUs in CI)
 and openSDV (virtual ECUs on the QNX Hypervisor talking DoIP/UDS and SOME/IP)
 [public pages checked 2026-12-14]. We did not find a CAN bus between their
-virtual ECUs in what they describe; this driver is aimed at that gap and is
-complementary to both.
+virtual ECUs in what they describe; this driver is aimed at that kind of gap and
+could complement both; we have not tested that.
 This project targets the VIRTIO 1.4 **CAN** device (the standard
 paravirtual interface, not one emulated chip) and plugs into io-sock's
 SocketCAN, so standard SocketCAN code runs unchanged on real `AF_CAN` sockets

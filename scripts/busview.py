@@ -37,7 +37,7 @@ import time
 SO_TIMESTAMPNS = 35
 CAN_RAW_FD_FRAMES = 5
 SOL_CAN_RAW = 101
-WINDOW = 10.0                       # seconds of timeline the page draws
+BEATS = 80                          # heartbeats per node on the timeline (by count, not time)
 FONTS = pathlib.Path(__file__).resolve().parent / "fonts"   # OFL fonts for the page, see fonts/OFL.txt
 STATES = {0x00: "Boot-up", 0x04: "Stopped", 0x05: "Operational", 0x7F: "Pre-operational"}
 NMT = {0x01: "Start", 0x02: "Stop", 0x80: "Enter pre-operational", 0x81: "Reset node", 0x82: "Reset communication"}
@@ -74,7 +74,6 @@ class Bus:
         self.loss_ev = None                          # last stream-loss event, to merge bursts into one
         self.recent = collections.deque()            # frame times in the last second
         self.nodes = {}                              # id -> dict
-        self.ticks = collections.deque()             # (t, node, state) heartbeats in the window
         self.events = collections.deque(maxlen=40)
         self.seq = {"frames": 0, "lost": 0, "dup": 0, "reorder": 0, "next": None, "behind": 0,
                     "recent": collections.deque()}
@@ -124,7 +123,7 @@ class Bus:
         nd = self.nodes.get(n)
         if nd is None:
             nd = self.nodes[n] = {"state": None, "last": None, "count": 0, "gaps": collections.deque(maxlen=20),
-                                  "lost": False, "boots": 0}
+                                  "lost": False, "boots": 0, "hist": collections.deque(maxlen=BEATS + 1)}
         if nd["lost"]:
             nd["lost"] = False
             self.event(t, "ok", "Back", self.name(n), 0x700 + n, "Heartbeat back", "Heartbeats arriving again")
@@ -140,7 +139,20 @@ class Bus:
             self.event(t, "state", "State", self.name(n), 0x700 + n, STATES.get(s, "Unknown"),
                        f"First heartbeat after boot-up: state {s:02X}")
         nd.update(state=s, last=t, count=nd["count"] + 1)
-        self.ticks.append((t, n, s))
+        nd["hist"].append((t, s))
+
+    def lane(self, nd):
+        """The last BEATS heartbeat states, oldest first, with -1 where heartbeats stopped for 3+ periods.
+        Gaps are markers, not widths: the timeline carries no times."""
+        p, out, prev = max(3 * (self.period(nd) or 0.1), 0.3), [], None
+        for t, s in nd["hist"]:
+            if prev is not None and t - prev > p:
+                out.append(-1)
+            out.append(s)
+            prev = t
+        if nd["lost"]:
+            out.append(-1)
+        return out[-BEATS:]
 
     def sequence(self, t, v):
         q = self.seq
@@ -189,8 +201,6 @@ class Bus:
             for dq in (self.recent, self.seq["recent"]):
                 while dq and dq[0] < t - 1:
                     dq.popleft()
-            while self.ticks and self.ticks[0][0] < t - WINDOW:
-                self.ticks.popleft()
             q = self.seq
             return {
                 "now": t, "total": self.total, "fps": len(self.recent), "sdo": self.sdo, "sync": self.sync,
@@ -200,7 +210,7 @@ class Bus:
                            "code": nd["state"], "lost": nd["lost"], "count": nd["count"], "boots": nd["boots"],
                            "period_ms": round(self.period(nd) * 1000, 1) if self.period(nd) else None}
                           for n, nd in sorted(self.nodes.items())],
-                "ticks": [[round(a - t, 3), n, s] for a, n, s in self.ticks],
+                "lanes": {str(n): self.lane(nd) for n, nd in self.nodes.items()},
                 "events": [{k: e[k] for k in ("kind", "label", "who", "id", "text", "detail")}
                            for e in sorted(self.events, key=lambda e: -e["t"])],
                 "seq": {"id": f"{self.seq_id:03X}", "frames": q["frames"], "fps": len(q["recent"]),
@@ -414,7 +424,7 @@ canvas{width:100%;display:block}
   <div class="others" id="others"></div>
  </section>
  <section class="panel"><div class="ph"><h2>Bus Health</h2><span class="meta">Measured on the host</span></div><div class="tiles" id="tiles"></div></section>
- <section class="panel"><div class="ph"><h2>Heartbeat Timeline</h2><span class="meta">Last 10 s · One mark per heartbeat</span></div><canvas id="tl" style="height:236px"></canvas></section>
+ <section class="panel"><div class="ph"><h2>Heartbeat Timeline</h2><span class="meta">Last 80 heartbeats per node · Gaps not to scale</span></div><canvas id="tl" style="height:236px"></canvas></section>
  <section class="panel"><div class="ph"><h2>Event Log</h2><span class="meta">Newest first · Decoded CANopen</span></div><div class="ev" id="ev"><div class="empty">Waiting for events</div></div></section>
 </main>
 <footer class="status">
@@ -481,24 +491,22 @@ function draw(s){
  g.strokeStyle=css('--line');g.lineWidth=1;
  for(let i=0;i<=10;i++){const x=Math.round(X(i-10))+.5;g.beginPath();g.moveTo(x,top);g.lineTo(x,bot);g.stroke()}
  g.font='500 10.5px "JetBrains Mono"';g.fillStyle=css('--dim');g.textBaseline='alphabetic';
- g.textAlign='left';g.fillText('−10 s',L,H-6);g.textAlign='right';g.fillText('Now',R,H-6);g.textAlign='left';
+ g.textAlign='left';g.fillText('Older',L,H-6);g.textAlign='right';g.fillText('Newest',R,H-6);g.textAlign='left';
  const rows=Math.max(1,s.nodes.length),rh=Math.min(96,(bot-top)/rows);
  s.nodes.forEach((n,r)=>{
   const y0=top+r*rh+6,h=rh-12,ym=y0+h/2;
   g.fillStyle='rgba(4,10,22,.55)';g.beginPath();g.roundRect(L,y0,R-L,h,8);g.fill();
   g.textBaseline='middle';g.fillStyle=css('--text');g.font='600 13px Inter';g.fillText(n.name,0,ym-8);
   g.fillStyle=css('--mute');g.font='500 10.5px "JetBrains Mono"';g.fillText(`NODE ${n.id} · ${n.cid}`,0,ym+9);
-  const tk=s.ticks.filter(t=>t[1]==n.id),lim=Math.max(3*((n.period_ms||100)/1000),0.3);
-  const gap=(a,b)=>{const x1=Math.max(L,X(a)),x2=Math.min(R,X(b));if(x2<=x1)return;
-   g.fillStyle='rgba(255,77,109,.16)';g.fillRect(x1,y0,x2-x1,h);g.strokeStyle='rgba(255,77,109,.7)';g.setLineDash([4,4]);
-   g.beginPath();g.moveTo(x1,y0);g.lineTo(x1,y0+h);g.moveTo(x2,y0);g.lineTo(x2,y0+h);g.stroke();g.setLineDash([]);
-   if(x2-x1>96){g.fillStyle=css('--bad');g.font='600 11px Inter';g.textAlign='center';g.fillText('No Heartbeat',(x1+x2)/2,ym);g.textAlign='left'}};
-  for(let i=1;i<tk.length;i++)if(tk[i][0]-tk[i-1][0]>lim)gap(tk[i-1][0],tk[i][0]);
-  if(n.lost&&tk.length)gap(tk[tk.length-1][0],0);
-  tk.forEach(t=>{const x=X(t[0]);if(x<L)return;const c=css(SC[t[2]]||'--mute');g.fillStyle=c;
-   if(t[2]==0){g.shadowColor=c;g.shadowBlur=10;g.fillRect(x-2,y0+2,4,h-4);g.shadowBlur=0;
-    g.font='600 10.5px Inter';g.fillText('Boot-up',x+6,y0+10)}
-   else{const bh=h*.5;g.beginPath();g.roundRect(x-1.25,ym-bh/2,2.5,bh,1.25);g.fill()}});
+  const ln=(s.lanes||{})[n.id]||[],gw=118,sw=(R-L-12-gw-8)/80;let x=R-6;
+  for(let i=ln.length-1;i>=0&&x>L;i--){const c=ln[i];
+   if(c<0){const x1=Math.max(L,x-gw),x2=x;g.fillStyle='rgba(255,77,109,.16)';g.fillRect(x1,y0,x2-x1,h);
+    g.strokeStyle='rgba(255,77,109,.7)';g.setLineDash([4,4]);g.beginPath();g.moveTo(x1,y0);g.lineTo(x1,y0+h);g.moveTo(x2,y0);g.lineTo(x2,y0+h);g.stroke();g.setLineDash([]);
+    g.fillStyle=css('--bad');g.font='600 11px Inter';g.textAlign='center';g.fillText('No Heartbeat',(x1+x2)/2,ym);g.textAlign='left';x-=gw+8;continue}
+   const xc=x-sw/2,col=css(SC[c]||'--mute');g.fillStyle=col;
+   if(c==0){g.shadowColor=col;g.shadowBlur=10;g.fillRect(xc-2,y0+2,4,h-4);g.shadowBlur=0;g.font='600 10.5px Inter';g.fillText('Boot-up',xc+6,y0+10)}
+   else{const bh=h*.5;g.beginPath();g.roundRect(xc-1.25,ym-bh/2,2.5,bh,1.25);g.fill()}
+   x-=sw}
  });
 }
 fetch('info').then(r=>r.json()).then(i=>{INFO=i;build();
