@@ -24,6 +24,10 @@
 #               error register, which (by CANopenNode's design) only a communication reset
 #               clears, so the tester sends NMT reset communication and the ECU must boot up
 #               and return to operational.                      control: no NMT command sent
+#   ecu-restart ECU process killed (SIGKILL) under a respawn loop -> tester's heartbeat consumer
+#               reports the loss (EMCY 0x8130), one boot-up, operational again with stored
+#               parameters and no NMT command, tester clears the error, tester heartbeat never
+#               stops. Pass/fail and counts only, no restart time.  control: no respawn loop
 #   rt-load     every QNX vCPU runs a busy loop at priority 15; ECU at priority 25 (above the
 #               load) keeps heartbeat max gap <= 150 ms.        control: ECU at default 10
 #
@@ -62,7 +66,7 @@ cap_start() { python3 scripts/cancap.py "$BUS" > "$OUT/candump-$1.log" 2>&1 & CA
 cap_stop() { T1=$(now); sleep 0.3; [ -n "$CAP" ] && kill "$CAP" 2>/dev/null; wait "$CAP" 2>/dev/null; CAP=""; }
 cleanup() {
 	cap_stop
-	qnx 'for p in $(cat /tmp/vehicle-hogs.pids 2>/dev/null); do kill $p; done; rm -f /tmp/vehicle-hogs.pids; slay -f canopend' >/dev/null 2>&1 || true
+	qnx 'touch /tmp/ecu-stop; for p in $(cat /tmp/vehicle-hogs.pids 2>/dev/null); do kill $p; done; rm -f /tmp/vehicle-hogs.pids; slay -f canopend' >/dev/null 2>&1 || true
 	lnx 'p=$(pidof canopend); [ -n "$p" ] && kill $p' >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -200,7 +204,50 @@ co "$ECU reset comm" >/dev/null; wait_state 05 || log "warning: ECU not operatio
 t=$(now); w=$(recovery_run recovery 1)
 expect_pass recovery "$t" check recovery "$OUT/candump-recovery.log" $ECU $w 1000
 
-# --- 5. priority plan under CPU load ------------------------------------------------------------
+# --- 5. ECU process crash -> supervised restart ---------------------------------------------------
+# The ECU runs under a minimal respawn loop of ours (QNX's own supervisors, SLM and HAM, are not in
+# this image). The case kills the ECU process with SIGKILL and checks on the bus capture that the
+# tester's heartbeat consumer reports the loss, the restarted ECU boots up and returns to operational
+# with its stored parameters and no NMT command, the tester clears the error, and the tester's own
+# heartbeat never stops. Pass/fail and counts only: no restart time is measured or published (the
+# restart path runs QNX components). Control: the same kill with no supervisor must FAIL.
+ecu_supervised() {  # start the ECU under the respawn loop (1 s back-off between restarts)
+	qnx "slay -f canopend >/dev/null 2>&1; sleep 0.5; rm -f /tmp/ecu-stop; cat > /tmp/ecu-supervisor.sh" <<-EOF
+		while [ ! -f /tmp/ecu-stop ]; do
+			on -p 10 ./canopend -i $ECU -s /tmp/od4- can0 >> /tmp/ecu.log 2>&1
+			echo "supervisor: canopend exited, restarting" >> /tmp/ecu.log
+			sleep 1
+		done
+	EOF
+	qnx 'cd /tmp; (sh /tmp/ecu-supervisor.sh > /dev/null 2>&1 &)'
+	log "+ ECU: canopend -i $ECU under /tmp/ecu-supervisor.sh (respawn loop)"
+}
+supervisor_stop() { qnx 'touch /tmp/ecu-stop; slay -f canopend >/dev/null 2>&1; sleep 1.5; slay -f canopend >/dev/null 2>&1; true'; }
+# restart_run NAME SUPERVISED(0/1): prints "KILL_T T1": the host time taken right after the kill
+# returned, and the capture end (runs in a subshell, so T1 must be passed back)
+restart_run() {
+	local k
+	{
+		if [ "$2" = 1 ]; then ecu_supervised; else ecu_start 10; fi
+		wait_state 05 6 || log "warning: ECU not operational before the kill"
+		co "$TESTER w 0x1016 1 u32 $(printf '0x%04X%04X' $ECU $CONSUMER_MS)"   # tester watches the ECU
+		sleep 0.5
+		cap_start "$1"; sleep 1
+		qnx 'slay -s KILL canopend' 2>&1; k=$(now)
+		sleep 3
+		cap_stop
+		co "$TESTER w 0x1016 1 u32 0"
+	} > /dev/null
+	echo "$k $T1"
+}
+log "--- case ecu-restart"
+t=$(now); read -r k t1 <<< "$(restart_run ecu-restart-control 0)"
+expect_fail ecu-restart.negative-control "$t" "no boot-up" check ecu-restart "$OUT/candump-ecu-restart-control.log" $ECU $TESTER "$k" 150 "$t1"
+t=$(now); read -r k t1 <<< "$(restart_run ecu-restart 1)"
+expect_pass ecu-restart "$t" check ecu-restart "$OUT/candump-ecu-restart.log" $ECU $TESTER "$k" 150 "$t1"
+supervisor_stop
+
+# --- 6. priority plan under CPU load ------------------------------------------------------------
 # load_run NAME ECU_PRIO: restart the ECU at ECU_PRIO, then 5 s of one busy loop per vCPU at
 # LOAD_PRIO. The controlling shell runs at 40 so it can always stop the load.
 load_run() {

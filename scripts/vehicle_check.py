@@ -19,6 +19,13 @@ clock), never a guest's own report.
                               UP - 0.3 s; heartbeats resume within MAX_RESUME_MS of UP; NODE is pre-operational after the
                               outage and operational again after the next NMT command
                               (start, reset node or reset communication)
+  vehicle_check.py ecu-restart DUMP NODE PEER KILL_T MAX_GAP_MS T1
+                              KILL_T: host time just after the kill returned. NODE's last heartbeat
+                              before KILL_T is followed by silence, PEER's EMCY 0x8130 (heartbeat
+                              timeout), exactly one boot-up, operational heartbeats at the stored
+                              period up to T1 with no NMT command needed, and PEER clearing the
+                              error; PEER's own heartbeat never has a gap over MAX_GAP_MS.
+                              Reports pass/fail and counts only, never a restart time.
   vehicle_check.py sdo-rtt    DUMP NODE MAX_MS COUNT    COUNT SDO requests 0x600+NODE, each answered by
                                                         0x580+NODE within MAX_MS
   vehicle_check.py junit      CASES_TSV OUT_XML [SUITE] write JUnit XML from the case table (suite default virtual-vehicle)
@@ -166,6 +173,49 @@ def recovery(dump, node, out_start, out_end, max_resume_ms):
                            + f"operational {ms(op[0] - tn)} after {name}")
 
 
+def ecu_restart(dump, node, peer, kill_t, max_gap_ms, t1):
+    """Pass/fail and counts only: no restart time is computed or printed (see README, scope)."""
+    fr = frames(dump)
+    h, ph = hb(fr, node), hb(fr, peer)
+    before = [(t, s) for t, s in h if t < kill_t]
+    if len(before) < 3 or before[-1][1] != 0x05:
+        raise TestError(f"precondition: node {node} was not operational with a steady heartbeat before the kill")
+    tl = before[-1][0]                        # last heartbeat of the old process
+    if t1 - kill_t < 1:
+        raise TestError(f"capture ends {t1 - kill_t:.3f} s after the kill: too short to judge a restart")
+    boots = [t for t, s in h if s == 0x00 and t > tl]
+    if not boots:
+        done(False, "ecu-restart", f"no boot-up from node {node} after the kill: nothing restarted it")
+    tb = boots[0]
+    if [1 for t, s in h if tl < t < tb]:
+        done(False, "ecu-restart", f"node {node} kept sending heartbeats after the kill: the process did not die")
+    if len(boots) > 1:
+        done(False, "ecu-restart", f"{len(boots)} boot-ups after one kill: the node is restarting in a loop")
+    lost = [t for t, i, d in fr if i == 0x80 + peer and len(d) == 8 and d[:2] == b"\x30\x81" and d[3] == 0x1B and tl < t < tb]
+    if not lost:
+        done(False, "ecu-restart", f"node {peer} did not report the heartbeat loss (no EMCY 0x8130 timeout before the boot-up)")
+    after = [(t, s) for t, s in h if t > tb]
+    if not [1 for t, s in after if s == 0x05]:
+        done(False, "ecu-restart", f"node {node} sent a boot-up but never reported operational (0x05) again")
+    if [1 for t, i, d in fr if i == 0 and len(d) == 2 and d[1] in (0, node) and t > tl]:
+        raise TestError(f"an NMT command to node {node} was sent after the kill: the case needs a restart with no command")
+    cleared = [t for t, i, d in fr if i == 0x80 + peer and len(d) == 8 and d[:2] == b"\x00\x00" and d[3] == 0x1B and t > tb]
+    if not cleared:
+        done(False, "ecu-restart", f"node {peer} never cleared its heartbeat-loss error after the restart")
+    ta = [t for t, s in after]
+    big = max([b - a for a, b in zip([tb] + ta, ta)] + [t1 - ta[-1]])
+    if big * 1000 > max_gap_ms:
+        done(False, "ecu-restart", f"after the restart the heartbeat is not back to its stored period: a gap exceeds {max_gap_ms:g} ms")
+    pt = [t for t, s in ph]
+    if len(pt) < 2 or max(b - a for a, b in zip(pt, pt[1:])) * 1000 > max_gap_ms:
+        done(False, "ecu-restart", f"node {peer}'s own heartbeat was interrupted (gap over {max_gap_ms:g} ms): the rest of the bus was affected")
+    done(True, "ecu-restart",
+         f"node {node} killed (SIGKILL); node {peer} reported the heartbeat loss (EMCY 0x8130); 1 boot-up from the restarted "
+         f"process; operational again with no NMT command, heartbeat at its stored period ({len(after)} heartbeats, "
+         f"no gap over {max_gap_ms:g} ms); node {peer} cleared the error; node {peer}'s heartbeat never stopped ({len(pt)} heartbeats, "
+         f"no gap over {max_gap_ms:g} ms)")
+
+
 def sdo_rtt(dump, node, max_ms, count):
     fr = frames(dump)
     rtts, pend, lost = [], None, 0
@@ -232,6 +282,8 @@ def run(a):
         hb_loss(a[1], int(a[2]), int(a[3]), float(a[4]), float(a[5]))
     elif c == "recovery":
         recovery(a[1], int(a[2]), float(a[3]), float(a[4]), float(a[5]))
+    elif c == "ecu-restart":
+        ecu_restart(a[1], int(a[2]), int(a[3]), float(a[4]), float(a[5]), float(a[6]))
     elif c == "sdo-rtt":
         sdo_rtt(a[1], int(a[2]), float(a[3]), int(a[4]))
     elif c == "junit":

@@ -1,7 +1,8 @@
 # virtio-can for QNX 8: `devs-can-virtio.so`
 
-A clean-room VIRTIO 1.4 CAN device driver for QNX 8.0's io-sock SocketCAN
-stack ([qnx/socketcan](https://github.com/qnx/socketcan)). With it, a QNX 8
+**The standard CAN bus between virtual ECUs, for QNX 8.** A clean-room
+VIRTIO 1.4 CAN device driver for QNX 8.0's io-sock SocketCAN stack
+([qnx/socketcan](https://github.com/qnx/socketcan)). With it, a QNX 8
 virtual machine gets a `can0` interface that shares one virtual CAN bus with
 Linux guests and host tools. Classic CAN and 64-byte CAN FD frames work in
 both directions. Applications use real `AF_CAN` sockets in io-sock, with no
@@ -36,9 +37,15 @@ aarch64le); every number below comes from a log committed in this repo.
   (CANopenNode, Apache-2.0; source unchanged, built with our declared compat
   shim) runs as an ECU on QNX and is tested from a Linux
   VM by `scripts/ci-vehicle.sh`: NMT start, SDO, heartbeat-loss reaction,
-  link-loss recovery and a priority plan under load, 5 cases, each with a
-  negative control, JUnit output
-  ([`results/20261209T060805Z-vehicle`](results/20261209T060805Z-vehicle/summary.md)).
+  link-loss recovery, an ECU process crash with supervised restart, and a
+  priority plan under load, 6 cases, each with a negative control, JUnit
+  output ([`results/VEHICLE_RUN`](results/VEHICLE_RUN/summary.md)).
+- **See the bus:** [`scripts/busview.py`](scripts/busview.py) is a live web
+  view of the shared bus (node states from heartbeats, decoded emergency
+  messages, a sequence-checked stream with lost/duplicate counts);
+  [`scripts/vehicle-demo.sh`](scripts/vehicle-demo.sh) kills the QNX ECU
+  while you watch. A recorded run replays without any VM
+  ([Live bus view](#live-bus-view)).
 - **Why VIRTIO, not an emulated CAN chip:** VIRTIO is the standard
   paravirtual device interface, and CAN is a device type in VIRTIO 1.4. A
   driver written to the spec, not to one emulated controller, works with any
@@ -57,9 +64,9 @@ aarch64le); every number below comes from a log committed in this repo.
 | Criterion | What to look at | Where |
 |---|---|---|
 | Technological implementation | Clean-room VIRTIO 1.4 CAN driver inside io-sock: split virtqueues, feature negotiation, CAN FD, RTR, late Tx acks, real bus-off (status bit, `CAN_ERR_BUSOFF` error frame, recovery), a fixed-priority interrupt thread; 4 × 1M frames, 0 lost, 0 reordered; a 23-case conformance matrix against a deliberately misbehaving device found and fixed 2 driver bugs and 2 new backend bugs | `driver/can-virtio/`, [Results](#results), [Conformance](#conformance-matrix-the-driver-against-a-misbehaving-device) |
-| Design (a product) | One script sets up the host bus, scripts build both guest images, a metrics script writes raw logs and a pass/fail summary a CI job can use; a virtual-vehicle CI suite with JUnit output and a negative control per case; a 10-step codelab | `scripts/`, [Virtual vehicle](#virtual-vehicle-a-third-party-canopen-stack-on-qnx-in-ci), [`docs/CODELAB.md`](docs/CODELAB.md) |
-| Impact, and why a real-time OS | CI tests of QNX ECU code with no CAN hardware: a third-party CANopen ECU stack (source unchanged) on QNX passes 5 bus-level cases; with every CPU busy at priority 10 and the driver's interrupt thread at 21, round-trip p50/p99 stay near idle; a wrong ECU priority plan fails the CI run | [Virtual vehicle](#virtual-vehicle-a-third-party-canopen-stack-on-qnx-in-ci), [Real-time behaviour](#real-time-behaviour-round-trip-under-full-cpu-load) |
-| Innovation and AI | No other public QNX 8 VIRTIO CAN driver found; 7 spec defects written up; written with Claude under clean-room rules | [Defects found](#specification-and-backend-defects-found), [`CLEANROOM.md`](CLEANROOM.md) |
+| Design (a product) | One script sets up the host bus, scripts build both guest images, a metrics script writes raw logs and a pass/fail summary a CI job can use; a virtual-vehicle CI suite with JUnit output and a negative control per case; a live web view of the bus that also replays recorded runs; a 10-step codelab | `scripts/`, [Virtual vehicle](#virtual-vehicle-a-third-party-canopen-stack-on-qnx-in-ci), [`docs/CODELAB.md`](docs/CODELAB.md) |
+| Impact, and why a real-time OS | CI tests of QNX ECU code with no CAN hardware: a third-party CANopen ECU stack (source unchanged) on QNX passes 6 bus-level cases, including a killed ECU process that restarts and is seen recovering on the bus; with every CPU busy at priority 10 and the driver's interrupt thread at 21, round-trip p50/p99 stay near idle; a wrong ECU priority plan fails the CI run | [Virtual vehicle](#virtual-vehicle-a-third-party-canopen-stack-on-qnx-in-ci), [Real-time behaviour](#real-time-behaviour-round-trip-under-full-cpu-load) |
+| Innovation and AI | The standard CAN bus between virtual ECUs: the other QNX virtual-ECU entries we found use VIRTIO block and network devices, DoIP or SOME/IP, none a VIRTIO CAN device; no other public QNX 8 VIRTIO CAN driver found; 7 spec defects written up; written with Claude under clean-room rules | [Defects found](#specification-and-backend-defects-found), [`CLEANROOM.md`](CLEANROOM.md) |
 | QNX evidence | pci-server, `InterruptAttachEvent` pulses, io-sock module, qnx/socketcan board API, `mkqnximage` | [QNX evidence](#qnx-evidence) |
 
 ## Architecture
@@ -444,6 +451,7 @@ passed, but their logs were not kept.
 | SDO round trip | 10 random 32-bit writes to object 0x1006, each read back; every request answered | 21 of 21 answered, median 2.9 ms, max 12.3 ms; all 10 values read back equal | write to read-only 0x1000 must be refused with abort 0x06010002 |
 | Heartbeat loss | tester stops its heartbeat; ECU must send EMCY 0x8130 after its 300 ms consumer time and drop to pre-operational | EMCY 304.5 ms after the last tester heartbeat (4.5 ms after the consumer time); pre-operational 2.7 ms later | no heartbeat loss: no EMCY may appear |
 | Link loss and recovery | `can0` taken down for 2 s on QNX; ECU must go silent, come back in its safe state (pre-operational), and run again after NMT reset communication | no heartbeat during the outage; back in pre-operational right at link-up; operational 107.6 ms after reset communication | no NMT command after the outage: the ECU must stay in its safe state |
+| ECU crash and supervised restart | the ECU process on QNX is killed (SIGKILL) under a respawn loop; the tester (consumer time 300 ms) must report the loss with EMCY 0x8130; exactly one boot-up; the ECU must come back operational on its own (stored parameters, no NMT command) with its 100 ms heartbeat; the tester must clear the error; the tester's own heartbeat must never stop | RESTART_RESULT | no supervisor: the killed ECU must not come back (no boot-up) |
 | Priority plan under load | one busy loop per vCPU at priority 15; ECU at priority 25; heartbeat gaps stay under 150 ms | 59 heartbeats in 5.4 s, max gap 104.5 ms | ECU at priority 10, below the load: heartbeats must stall |
 
 What it shows:
@@ -455,6 +463,11 @@ What it shows:
   messages, all checked on the wire.
 - **The ECU reacts on time.** In the committed run the heartbeat-loss EMCY
   arrived 4.5 ms after the 300 ms consumer time ran out.
+- **A crashed ECU process is caught and its recovery checked on the bus.**
+  The whole reaction chain is checked from frames on the wire: the peer's
+  heartbeat consumer raises the error, the restarted process boots, loads its
+  stored settings, goes operational without help, and the peer clears the
+  error. The case reports pass/fail and counts, not a restart time.
 - **The priority plan is testable in CI.** With the ECU above the load its
   heartbeat keeps a 104.5 ms worst gap; put it below the load and the
   heartbeat stops for 5.1 s (the whole load window), so the check fails. A
@@ -487,6 +500,41 @@ Honest notes:
 - **Timing.** The QNX guest runs under QEMU/KVM on a general-purpose host, so
   these timings show behaviour inside the guest, not hard real-time
   guarantees. Numbers are from one machine.
+- **The supervisor is ours.** Our QNX test image has no System Launch and
+  Monitor (SLM) or High Availability Manager (HAM), so the restart case uses
+  a five-line shell respawn loop that waits 1 s before each restart. In a
+  product, SLM or HAM would do this job; the bus-level check stays the same.
+
+### Live bus view
+
+[`scripts/busview.py`](scripts/busview.py) (Python standard library only)
+shows the shared bus in a browser: each node's state from its heartbeat
+(LOST after three missed periods), NMT commands, emergency messages decoded
+(code, error register, CANopenNode error bit), and a sequence-numbered
+stream (the 64-bit counter `vcantool flood` puts in each frame) with lost,
+duplicate and out-of-order counts. It listens on the host's `vcbus0`, as a
+neutral observer, and binds to `127.0.0.1` only.
+
+![busview during the ECU restart](docs/img/busview-ecu-restart.png)
+
+*The recorded demo run below, about one second after the restart: the gap in
+the ECU's heartbeat, its boot-up (blue), the tester's EMCY 0x8130 and its
+"error cleared", and the 100 frames/s stream from QNX with 0 lost.*
+
+Run it live (after one `scripts/ci-vehicle.sh` run, with both guests up):
+
+```bash
+scripts/vehicle-demo.sh        # then open http://127.0.0.1:8088/
+```
+
+It starts the tester and the supervised ECU, a 100 frames/s stream from QNX
+(`vcantool can0 flood -i 200 -r 100`), kills the ECU process after 15 s and
+saves the bus to `results/<UTC time>-demo/candump-demo.log`. A recorded run
+replays with no VM and no CAN interface:
+
+```bash
+python3 scripts/busview.py --replay results/DEMO_RUN/candump-demo.log
+```
 
 ## Conformance matrix: the driver against a misbehaving device
 
@@ -638,6 +686,11 @@ Canopy runs unchanged can-utils on QNX by wrapping their socket calls at link
 time and routing them to its own `/dev/can0` daemon. vcockpit puts QNX and
 Linux VMs side by side for a cockpit display. Other entries bring VIRTIO
 drivers for other devices to QNX (sound, GPU, network, console, vsock, 9p).
+Two entries build fleets of QNX virtual ECUs: HANGAR (QNX microVMs with its
+own VIRTIO block, network and console drivers, a hundred virtual ECUs in CI)
+and openSDV (virtual ECUs on the QNX Hypervisor talking DoIP/UDS and SOME/IP)
+[checked 2026-12-14]. Neither gives its virtual ECUs a CAN bus; this driver
+is that missing piece, and it would sit beside either.
 This project targets the VIRTIO 1.4 **CAN** device (the standard
 paravirtual interface, not one emulated chip) and plugs into io-sock's
 SocketCAN, so standard SocketCAN code runs unchanged on real `AF_CAN` sockets
