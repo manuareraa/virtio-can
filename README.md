@@ -21,14 +21,17 @@ aarch64le); every number below comes from a log committed in this repo.
 - **Proof, from the committed logs in [`results/20261211T092452Z`](results/20261211T092452Z/summary.md) (current driver):**
   - 4 streams of 1,000,000 frames each (classic and FD64, both directions):
     0 lost, 0 reordered, 0 duplicates, 0 corrupt.
-  - QNX ↔ Linux round trip: p50 387–402 µs, p99 560–618 µs over 40,000 echoes,
-    0 lost.
+  - Round trip through our driver (QNX guest → Linux echo VM → back): p50
+    387–402 µs, p99 560–618 µs over 40,000 echoes, 0 lost.
   - The driver dropped no frames (`rx_dropped 0`, `tx_queue_full 0`).
   - With every QNX CPU busy at application priority 10 and the driver's
     interrupt thread at priority 21 (settable at run time), the round trip is
     p50 403 µs (idle: 403 µs), p99 1,031 µs (idle: 669 µs); with the
     interrupt thread at the load's priority, p50 is about 4 ms
     ([`results/20261211T103315Z-rtload`](results/20261211T103315Z-rtload/summary.md)).
+  - Scope: all timings here are of our own driver and test path on one QEMU
+    host. They are not a benchmark of QNX components (io-sock included) and not
+    a QNX-versus-Linux comparison.
 - **Real ECU software on top, in CI:** a third-party CANopen stack
   (CANopenNode, Apache-2.0; source unchanged, built with our declared compat
   shim) runs as an ECU on QNX and is tested from a Linux
