@@ -1,0 +1,167 @@
+./canopend[876566-1]: CANopen device, Node ID = 0x00, starting
+qnx_compat: SO_RXQ_OVFL is not supported by io-sock; ignored
+qnx_compat: SO_TIMESTAMPING is not supported by io-sock; ignored
+./canopend[876566-1]: CAN Interface "can0" RX buffer set to 45 messages (20480 Bytes)
+qnx_compat: CAN_RAW_FILTER length 0 accepted with non-NULL pointer
+./canopend[876566-1]: CANopen NMT state changed to: "initializing" (0)
+./canopend[876566-1]: CANopen device, Node ID = 0x04, communication reset
+./canopend[876566-1]: CANopen device, Node ID = 0x04, running ...
+./canopend[876566-1]: CANopen NMT state changed to: "pre-operational" (127)
+./canopend[876566-1]: CANopen Emergency message from node 0x04: errorCode=0x5000, errorRegister=0x01, errorBit=0x2F
+./canopend[876566-1]: CANopen Remote node ID = 0x01 (index = 0): NMT state changed to: "pre-operational" (127)
+./canopend[876566-1]: CANopen device, Node ID = 0x04, finished
+./canopend[938006-1]: CANopen device, Node ID = 0x00, starting
+qnx_compat: SO_RXQ_OVFL is not supported by io-sock; ignored
+qnx_compat: SO_TIMESTAMPING is not supported by io-sock; ignored
+./canopend[938006-1]: CAN Interface "can0" RX buffer set to 45 messages (20480 Bytes)
+qnx_compat: CAN_RAW_FILTER length 0 accepted with non-NULL pointer
+./canopend[938006-1]: CANopen NMT state changed to: "initializing" (0)
+./canopend[938006-1]: CANopen device, Node ID = 0x04, communication reset
+./canopend[938006-1]: CANopen device, Node ID = 0x04, running ...
+./canopend[938006-1]: CANopen NMT state changed to: "operational" (5)
+./canopend[938006-1]: CANopen Remote node ID = 0x01 (index = 0): NMT state changed to: "pre-operational" (127)
+./canopend[938006-1]: CANopen NMT state changed to: "pre-operational" (127)
+./canopend[938006-1]: CANopen NMT state changed to: "operational" (5)
+./canopend[938006-1]: CANopen Remote node ID = 0x01 (index = 0): NMT state changed to: "unknown" (-1)
+./canopend[938006-1]: CANopen Emergency message from node 0x04: errorCode=0x8130, errorRegister=0x10, errorBit=0x1B
+./canopend[938006-1]: CANopen NMT state changed to: "pre-operational" (127)
+./canopend[938006-1]: CANopen Remote node ID = 0x01 (index = 0): NMT state changed to: "pre-operational" (127)
+./canopend[938006-1]: CANopen Emergency message from node 0x04: errorCode=0x0000, errorRegister=0x00, errorBit=0x1B
+./canopend[938006-1]: CANopen NMT state changed to: "operational" (5)
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: CANopen Emergency message from node 0x04: errorCode=0x8110, errorRegister=0x10, errorBit=0x14
+./canopend[938006-1]: CANopen NMT state changed to: "pre-operational" (127)
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: CANopen Remote node ID = 0x01 (index = 0): NMT state changed to: "unknown" (-1)
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: CANopen Emergency message from node 0x04: errorCode=0x8130, errorRegister=0x10, errorBit=0x1B
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: CANopen Remote node ID = 0x01 (index = 0): NMT state changed to: "pre-operational" (127)
+./canopend[938006-1]: CANopen Emergency message from node 0x04: errorCode=0x0000, errorRegister=0x10, errorBit=0x1B
+./canopend[938006-2]: (CO_CANread) Receiving CAN msg failed (6)
+./canopend[938006-1]: CAN Interface "can0" RX buffer set to 45 messages (20480 Bytes)
+./canopend[938006-2]: (CO_CANread) OS error "No such process" in recvmsg()
+./canopend[938006-1]: CANopen NMT state changed to: "initializing" (0)
+./canopend[938006-1]: CANopen device, Node ID = 0x04, communication reset
+./canopend[938006-1]: CANopen device, Node ID = 0x04, running ...
+./canopend[938006-1]: CANopen NMT state changed to: "operational" (5)
+./canopend[938006-1]: CANopen Remote node ID = 0x01 (index = 0): NMT state changed to: "pre-operational" (127)
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: CANopen Emergency message from node 0x04: errorCode=0x8110, errorRegister=0x10, errorBit=0x14
+./canopend[938006-1]: CANopen NMT state changed to: "pre-operational" (127)
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: CANopen Remote node ID = 0x01 (index = 0): NMT state changed to: "unknown" (-1)
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: CANopen Emergency message from node 0x04: errorCode=0x8130, errorRegister=0x10, errorBit=0x1B
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: (CO_CANsend) OS error "Network is down" in send()
+./canopend[938006-1]: CANopen Remote node ID = 0x01 (index = 0): NMT state changed to: "pre-operational" (127)
+./canopend[938006-1]: CANopen Emergency message from node 0x04: errorCode=0x0000, errorRegister=0x10, errorBit=0x1B
+./canopend[938006-2]: (CO_CANread) Receiving CAN msg failed (can0)
+./canopend[938006-2]: (CO_CANread) OS error "No such process" in recvmsg()
+./canopend[938006-1]: CAN Interface "can0" RX buffer set to 45 messages (20480 Bytes)
+./canopend[938006-1]: CANopen NMT state changed to: "initializing" (0)
+./canopend[938006-1]: CANopen device, Node ID = 0x04, communication reset
+./canopend[938006-1]: CANopen device, Node ID = 0x04, running ...
+./canopend[938006-1]: CANopen NMT state changed to: "operational" (5)
+./canopend[938006-1]: CANopen Remote node ID = 0x01 (index = 0): NMT state changed to: "pre-operational" (127)
+./canopend[938006-1]: CANopen device, Node ID = 0x04, finished
+./canopend[1105942-1]: CANopen device, Node ID = 0x00, starting
+qnx_compat: SO_RXQ_OVFL is not supported by io-sock; ignored
+qnx_compat: SO_TIMESTAMPING is not supported by io-sock; ignored
+./canopend[1105942-1]: CAN Interface "can0" RX buffer set to 45 messages (20480 Bytes)
+qnx_compat: CAN_RAW_FILTER length 0 accepted with non-NULL pointer
+./canopend[1105942-1]: CANopen NMT state changed to: "initializing" (0)
+./canopend[1105942-1]: CANopen device, Node ID = 0x04, communication reset
+./canopend[1105942-1]: CANopen device, Node ID = 0x04, running ...
+./canopend[1105942-1]: CANopen NMT state changed to: "operational" (5)
+./canopend[1105942-1]: CANopen Remote node ID = 0x01 (index = 0): NMT state changed to: "pre-operational" (127)
+./canopend[1277972-1]: CANopen device, Node ID = 0x00, starting
+qnx_compat: SO_RXQ_OVFL is not supported by io-sock; ignored
+qnx_compat: SO_TIMESTAMPING is not supported by io-sock; ignored
+./canopend[1277972-1]: CAN Interface "can0" RX buffer set to 45 messages (20480 Bytes)
+qnx_compat: CAN_RAW_FILTER length 0 accepted with non-NULL pointer
+./canopend[1277972-1]: CANopen NMT state changed to: "initializing" (0)
+./canopend[1277972-1]: CANopen device, Node ID = 0x04, communication reset
+./canopend[1277972-1]: CANopen device, Node ID = 0x04, running ...
+./canopend[1277972-1]: CANopen NMT state changed to: "operational" (5)
+./canopend[1277972-1]: CANopen Remote node ID = 0x01 (index = 0): NMT state changed to: "pre-operational" (127)
+Killed 
+supervisor: canopend exited, restarting
+./canopend[1339394-1]: CANopen device, Node ID = 0x00, starting
+qnx_compat: SO_RXQ_OVFL is not supported by io-sock; ignored
+qnx_compat: SO_TIMESTAMPING is not supported by io-sock; ignored
+./canopend[1339394-1]: CAN Interface "can0" RX buffer set to 45 messages (20480 Bytes)
+qnx_compat: CAN_RAW_FILTER length 0 accepted with non-NULL pointer
+./canopend[1339394-1]: CANopen NMT state changed to: "initializing" (0)
+./canopend[1339394-1]: CANopen device, Node ID = 0x04, communication reset
+./canopend[1339394-1]: CANopen device, Node ID = 0x04, running ...
+./canopend[1339394-1]: CANopen NMT state changed to: "operational" (5)
+./canopend[1339394-2]: CANopen Emergency message from node 0x01: errorCode=0x0000, errorRegister=0x01, errorBit=0x1B
+./canopend[1339394-1]: CANopen Remote node ID = 0x01 (index = 0): NMT state changed to: "pre-operational" (127)
+./canopend[1339394-1]: CANopen device, Node ID = 0x04, finished
+supervisor: canopend exited, restarting
+./canopend[1462294-1]: CANopen device, Node ID = 0x00, starting
+qnx_compat: SO_RXQ_OVFL is not supported by io-sock; ignored
+qnx_compat: SO_TIMESTAMPING is not supported by io-sock; ignored
+./canopend[1462294-1]: CAN Interface "can0" RX buffer set to 45 messages (20480 Bytes)
+qnx_compat: CAN_RAW_FILTER length 0 accepted with non-NULL pointer
+./canopend[1462294-1]: CANopen NMT state changed to: "initializing" (0)
+./canopend[1462294-1]: CANopen device, Node ID = 0x04, communication reset
+./canopend[1462294-1]: CANopen device, Node ID = 0x04, running ...
+./canopend[1462294-1]: CANopen NMT state changed to: "operational" (5)
+./canopend[1462294-1]: CANopen Remote node ID = 0x01 (index = 0): NMT state changed to: "pre-operational" (127)
+./canopend[1462294-1]: CANopen device, Node ID = 0x04, finished
+./canopend[1687574-1]: CANopen device, Node ID = 0x00, starting
+qnx_compat: SO_RXQ_OVFL is not supported by io-sock; ignored
+qnx_compat: SO_TIMESTAMPING is not supported by io-sock; ignored
+./canopend[1687574-1]: CAN Interface "can0" RX buffer set to 45 messages (20480 Bytes)
+qnx_compat: CAN_RAW_FILTER length 0 accepted with non-NULL pointer
+./canopend[1687574-1]: CANopen NMT state changed to: "initializing" (0)
+./canopend[1687574-1]: CANopen device, Node ID = 0x04, communication reset
+./canopend[1687574-1]: CANopen device, Node ID = 0x04, running ...
+./canopend[1687574-1]: CANopen NMT state changed to: "operational" (5)
+./canopend[1687574-1]: CANopen Remote node ID = 0x01 (index = 0): NMT state changed to: "pre-operational" (127)
+./canopend[1687574-2]: (wakeupCallback) OS error "No buffer space available" in write()
+./canopend[1687574-2]: (wakeupCallback) OS error "No buffer space available" in write()
+./canopend[1687574-2]: (wakeupCallback) OS error "No buffer space available" in write()
+./canopend[1687574-2]: (wakeupCallback) OS error "No buffer space available" in write()
+./canopend[1687574-2]: (wakeupCallback) OS error "No buffer space available" in write()
+./canopend[1687574-2]: (wakeupCallback) OS error "No buffer space available" in write()
+./canopend[1687574-2]: (wakeupCallback) OS error "No buffer space available" in write()
+./canopend[1687574-1]: CANopen device, Node ID = 0x04, finished

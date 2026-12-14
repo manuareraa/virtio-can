@@ -175,20 +175,25 @@ def recovery(dump, node, out_start, out_end, max_resume_ms):
 
 def ecu_restart(dump, node, peer, kill_t, max_gap_ms, t1):
     """Pass/fail and counts only: no restart time is computed or printed (see README, scope)."""
+    if kill_t <= 0:
+        raise TestError("the kill command did not kill an ECU process (slay found none)")
     fr = frames(dump)
     h, ph = hb(fr, node), hb(fr, peer)
     before = [(t, s) for t, s in h if t < kill_t]
     if len(before) < 3 or before[-1][1] != 0x05:
         raise TestError(f"precondition: node {node} was not operational with a steady heartbeat before the kill")
     tl = before[-1][0]                        # last heartbeat of the old process
+    pm = statistics.median(b[0] - a[0] for a, b in zip(before, before[1:]))
+    if kill_t - tl > 1.0:                     # host time after the kill's ssh returned; heartbeats every ~0.1 s
+        raise TestError(f"precondition: node {node} had stopped beating before the kill: the kill cannot be shown to cause the silence")
     if t1 - kill_t < 1:
         raise TestError(f"capture ends {t1 - kill_t:.3f} s after the kill: too short to judge a restart")
     boots = [t for t, s in h if s == 0x00 and t > tl]
-    if not boots:
-        done(False, "ecu-restart", f"no boot-up from node {node} after the kill: nothing restarted it")
-    tb = boots[0]
+    tb = boots[0] if boots else t1
     if [1 for t, s in h if tl < t < tb]:
         done(False, "ecu-restart", f"node {node} kept sending heartbeats after the kill: the process did not die")
+    if not boots:
+        done(False, "ecu-restart", f"node {node} went silent after the kill and sent no boot-up: nothing restarted it")
     if len(boots) > 1:
         done(False, "ecu-restart", f"{len(boots)} boot-ups after one kill: the node is restarting in a loop")
     lost = [t for t, i, d in fr if i == 0x80 + peer and len(d) == 8 and d[:2] == b"\x30\x81" and d[3] == 0x1B and tl < t < tb]
@@ -197,6 +202,9 @@ def ecu_restart(dump, node, peer, kill_t, max_gap_ms, t1):
     after = [(t, s) for t, s in h if t > tb]
     if not after or after[-1][1] != 0x05:
         done(False, "ecu-restart", f"node {node} sent a boot-up but was not operational (0x05) at the end of the capture")
+    first_op = next(k for k, (t, s) in enumerate(after) if s == 0x05)
+    if any(s != 0x05 for t, s in after[first_op:]):
+        done(False, "ecu-restart", f"node {node} left operational again after the restart")
     if [1 for t, i, d in fr if i == 0 and len(d) == 2 and d[1] in (0, node) and t > tl]:
         raise TestError(f"an NMT command to node {node} was sent after the kill: the case needs a restart with no command")
     cleared = [t for t, i, d in fr if i == 0x80 + peer and len(d) == 8 and d[:2] == b"\x00\x00" and d[3] == 0x1B and t > tb]
@@ -206,12 +214,14 @@ def ecu_restart(dump, node, peer, kill_t, max_gap_ms, t1):
     big = max([b - a for a, b in zip([tb] + ta, ta)] + [t1 - ta[-1]])
     if big * 1000 > max_gap_ms:
         done(False, "ecu-restart", f"after the restart the heartbeat is not back to its stored period: a gap exceeds {max_gap_ms:g} ms")
+    if len(ta) < 3 or not 0.7 * pm <= statistics.median(b - a for a, b in zip(ta, ta[1:])) <= 1.3 * pm:
+        done(False, "ecu-restart", "after the restart the heartbeat period differs from the one before the kill by more than 30%: stored period not used")
     pt = [t for t, s in ph]
     if len(pt) < 2 or max([b - a for a, b in zip(pt, pt[1:])] + [pt[0] - fr[0][0], t1 - pt[-1]]) * 1000 > max_gap_ms:
         done(False, "ecu-restart", f"node {peer}'s own heartbeat was interrupted (gap over {max_gap_ms:g} ms): the rest of the bus was affected")
     done(True, "ecu-restart",
          f"node {node} killed (SIGKILL); node {peer} reported the heartbeat loss (EMCY 0x8130); 1 boot-up from the restarted "
-         f"process; operational again with no NMT command, heartbeat at its stored period ({len(after)} heartbeats, "
+         f"process; operational again with no NMT command, heartbeat at its stored period ({len(after)} heartbeats, within 30% of the period before the kill, "
          f"no gap over {max_gap_ms:g} ms); node {peer} cleared the error; node {peer}'s heartbeat never stopped ({len(pt)} heartbeats, "
          f"no gap over {max_gap_ms:g} ms)")
 

@@ -39,7 +39,7 @@ aarch64le); every number below comes from a log committed in this repo.
   VM by `scripts/ci-vehicle.sh`: NMT start, SDO, heartbeat-loss reaction,
   link-loss recovery, an ECU process crash with supervised restart, and a
   priority plan under load, 6 cases, each with a negative control, JUnit
-  output ([`results/20261214T040632Z-vehicle`](results/20261214T040632Z-vehicle/summary.md)).
+  output ([`results/20261214T051105Z-vehicle`](results/20261214T051105Z-vehicle/summary.md)).
 - **See the bus:** [`scripts/busview.py`](scripts/busview.py) is a live web
   view of the shared bus (node states from heartbeats, decoded emergency
   messages, a sequence-checked stream with lost/duplicate counts);
@@ -438,9 +438,11 @@ The script writes JUnit XML that any CI system can read. Every case has a
 **negative control**: the same check run on a situation where it must fail.
 A control passes only if the check fails with the expected reason, so a check
 that always says PASS (or a capture that never ran) is caught. Run
-[`20261214T040632Z-vehicle`](results/20261214T040632Z-vehicle/summary.md)
-(15 of 15 passed, with the ECU restart case) is the one the table quotes. The
-run before it, [`20261214T034709Z-vehicle`](results/20261214T034709Z-vehicle/summary.md),
+[`20261214T051105Z-vehicle`](results/20261214T051105Z-vehicle/summary.md)
+(15 of 15 passed, with the ECU restart case and its stricter checks) is the one
+the table quotes. Two runs before it with the earlier checks,
+[`20261214T040632Z-vehicle`](results/20261214T040632Z-vehicle/summary.md) and
+[`20261214T034709Z-vehicle`](results/20261214T034709Z-vehicle/summary.md),
 also passed 15 of 15. Earlier runs without the restart case:
 [`20261209T060805Z-vehicle`](results/20261209T060805Z-vehicle/summary.md) and
 [`20261209T103940Z-vehicle`](results/20261209T103940Z-vehicle/summary.md)
@@ -448,12 +450,12 @@ also passed 15 of 15. Earlier runs without the restart case:
 
 | Case | What is checked on the bus | Result | Negative control |
 |---|---|---|---|
-| NMT start | Tester sends NMT start; ECU heartbeat shows operational; heartbeat every 100 ms | Operational 1.7 ms after NMT start; heartbeat gaps median 101.2 ms, max 102.2 ms | NMT start sent to node 5: node 4 must stay pre-operational |
-| SDO round trip | 10 random 32-bit writes to object 0x1006, each read back; every request answered | 21 of 21 answered, median 0.8 ms, max 1.5 ms; all 10 values read back equal | Write to read-only 0x1000 must be refused with abort 0x06010002 |
-| Heartbeat loss | Tester stops its heartbeat; ECU must send EMCY 0x8130 after its 300 ms consumer time and drop to pre-operational | EMCY 304.5 ms after the last tester heartbeat (4.5 ms after the consumer time); pre-operational 0.1 ms later | No heartbeat loss: no EMCY may appear |
-| Link loss and recovery | `can0` taken down for 2 s on QNX; ECU must go silent, come back in its safe state (pre-operational), and run again after NMT reset communication | No heartbeat during the outage; heartbeats resumed in pre-operational 38.9 ms after link-up; operational 103.9 ms after reset communication | No NMT command after the outage: the ECU must stay in its safe state |
-| ECU crash and supervised restart | The ECU process on QNX is killed (SIGKILL) under a respawn loop; the tester (consumer time 300 ms) must report the loss with EMCY 0x8130; exactly one boot-up; the ECU must come back operational on its own (stored parameters, no NMT command) with its 100 ms heartbeat; the tester must clear the error; the tester's own heartbeat must never stop | The tester reported EMCY 0x8130; 1 boot-up; operational again with no NMT command, 22 heartbeats, no gap over 150 ms; the tester cleared the error; its own heartbeat never stopped (45 heartbeats). Pass/fail and counts only | No supervisor: the killed ECU must not come back (no boot-up) |
-| Priority plan under load | One busy loop per vCPU at priority 15; ECU at priority 25; heartbeat gaps stay under 150 ms | 56 heartbeats in 5.2 s, max gap 132.5 ms | ECU at priority 10, below the load: heartbeats must stall |
+| NMT start | Tester sends NMT start; ECU heartbeat shows operational; heartbeat every 100 ms | Operational 1.4 ms after NMT start; heartbeat gaps median 101.1 ms, max 102.1 ms | NMT start sent to node 5: node 4 must stay pre-operational |
+| SDO round trip | 10 random 32-bit writes to object 0x1006, each read back; every request answered | 21 of 21 answered, median 0.6 ms, max 0.8 ms; all 10 values read back equal | Write to read-only 0x1000 must be refused with abort 0x06010002 |
+| Heartbeat loss | Tester stops its heartbeat; ECU must send EMCY 0x8130 after its 300 ms consumer time and drop to pre-operational | EMCY 302.3 ms after the last tester heartbeat (2.3 ms after the consumer time); pre-operational 0.2 ms later | No heartbeat loss: no EMCY may appear |
+| Link loss and recovery | `can0` taken down for 2 s on QNX; ECU must go silent, come back in its safe state (pre-operational), and run again after NMT reset communication | No heartbeat during the outage; heartbeats resumed in pre-operational 3.9 ms after link-up; operational 102.0 ms after reset communication | No NMT command after the outage: the ECU must stay in its safe state |
+| ECU crash and supervised restart | The ECU process on QNX is killed (SIGKILL) under a respawn loop; the tester (consumer time 300 ms) must report the loss with EMCY 0x8130; exactly one boot-up; the ECU must come back operational on its own (stored parameters, no NMT command) with its 100 ms heartbeat; the tester must clear the error; the tester's own heartbeat must never stop | The tester reported EMCY 0x8130; 1 boot-up; operational again with no NMT command, 22 heartbeats at the period it had before the kill (within 30%), no gap over 150 ms; the tester cleared the error; its own heartbeat never stopped (44 heartbeats). Pass/fail and counts only | No supervisor: the killed ECU must not come back (no boot-up) |
+| Priority plan under load | One busy loop per vCPU at priority 15; ECU at priority 25; heartbeat gaps stay under 150 ms | 58 heartbeats in 5.2 s, max gap 102.1 ms | ECU at priority 10, below the load: heartbeats must stall |
 
 What it shows:
 
@@ -463,15 +465,15 @@ What it shows:
   network management, SDO transfers, heartbeat supervision and emergency
   messages, all checked on the wire.
 - **The ECU reacts on time.** In the committed run the heartbeat-loss EMCY
-  arrived 4.5 ms after the 300 ms consumer time ran out.
+  arrived 2.3 ms after the 300 ms consumer time ran out.
 - **A crashed ECU process is caught and its recovery checked on the bus.**
   The whole reaction chain is checked from frames on the wire: the peer's
   heartbeat consumer raises the error, the restarted process boots, loads its
   stored settings, goes operational without help, and the peer clears the
   error. The case reports pass/fail and counts, not a restart time.
 - **The priority plan is testable in CI.** With the ECU above the load its
-  heartbeat keeps a 132.5 ms worst gap (limit 150 ms); put it below the load and the
-  heartbeat stops for 5.1 s (the whole load window), so the check fails. A
+  heartbeat keeps a 102.1 ms worst gap (limit 150 ms); put it below the load and the
+  heartbeat stops for about 5 s (the whole load window), so the check fails. A
   wrong priority plan becomes a red CI job.
 
 Honest notes:

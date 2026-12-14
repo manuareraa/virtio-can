@@ -23,7 +23,9 @@ Timestamps are on the monotonic clock (see cancap.py). The page binds to 127.0.0
 import argparse
 import collections
 import http.server
+import hashlib
 import json
+import math
 import os
 import pathlib
 import socket
@@ -203,7 +205,7 @@ class Bus:
                     dq.popleft()
             q = self.seq
             return {
-                "now": t, "total": self.total, "fps": len(self.recent), "sdo": self.sdo, "sync": self.sync,
+                "total": self.total, "fps": len(self.recent), "sdo": self.sdo, "sync": self.sync,
                 "emcy": self.emcy, "nmt": self.nmt,
                 "nodes": [{"id": n, "name": self.name(n), "sub": self.names.get(n, {}).get("sub", "CANopen node"),
                            "cid": f"0x{0x700 + n:03X}", "state": STATES.get(nd["state"], "Unknown"),
@@ -228,7 +230,10 @@ def parse_line(line):
         p = rest.split()
         i = next(k for k, x in enumerate(p) if x.startswith("["))
         n = int(p[i].strip("[]"))
-        return (float(ts), int(p[i - 1], 16), bytes(int(b, 16) for b in p[i + 1:i + 1 + n]), len(p[i - 1]) <= 3,
+        t = float(ts)
+        if not math.isfinite(t):
+            return None
+        return (t, int(p[i - 1], 16), bytes(int(b, 16) for b in p[i + 1:i + 1 + n]), len(p[i - 1]) <= 3,
                 p[0] if i >= 2 else "")
     except (ValueError, StopIteration, IndexError):
         return None
@@ -470,7 +475,7 @@ function render(s){
  $('bus').className='bus'+(s.fps>0?'':' idle');
  $('tiles').innerHTML=
   tile('Frames on the Bus',fmt(s.total),'All CAN ids','hot')+
-  tile('Bus Traffic',fmt(s.fps),'Frames in the last second','', '', 'frames/s')+
+  tile('Bus Traffic',fmt(s.fps),'Frames in the last second','', '', 'Frames/s')+
   tile('Stream Frames',fmt(q.frames),`ID 0x${q.id} · 64-bit counter`)+
   tile('Stream Frames Lost',fmt(q.lost),'Sequence checked per frame',chk?(q.lost?'badv':'good'):'',chk?(q.lost?'<span class="badge warn">Gap</span>':'<span class="badge ok">Clean</span>'):'')+
   tile('Duplicate / Out of Order',`${fmt(q.dup)} / ${fmt(q.reorder)}`,'Same stream',chk?((q.dup||q.reorder)?'badv':'good'):'')+
@@ -512,11 +517,12 @@ function draw(s){
 fetch('info').then(r=>r.json()).then(i=>{INFO=i;build();
  $('src').textContent=i.source;const m=$('mode');m.className='pill mode '+(i.mode=='LIVE'?'live':'replay');m.querySelector('span').textContent=i.mode=='LIVE'?'Live':'Replay';
  $('subt').textContent=`${i.iface} / CANopen / Sequence Stream ${i.seq_id} / Host Observer`;
- document.fonts.ready.then(()=>{const es=new EventSource('events');es.onmessage=e=>render(JSON.parse(e.data))});
+ document.fonts.ready.then(()=>{const es=new EventSource('events');es.onmessage=e=>{const s=JSON.parse(e.data);if(s.build!=='__BUILD__'){location.reload();return}render(s)}});
 });
 </script></body></html>"""
 
 
+BUILD = hashlib.sha1(PAGE.encode()).hexdigest()[:10]   # a page from an older server reloads itself
 FONT_FILES = {"inter-400.woff2", "inter-600.woff2", "inter-display-700.woff2", "jetbrains-mono-500.woff2"}
 
 
@@ -559,9 +565,9 @@ def main():
     def ticker():   # liveness and snapshots run here, so LOST is detected even with no page open
         while True:
             bus, clock = holder["run"]
-            holder["snap"] = json.dumps(bus.tick(clock())).encode()
+            holder["snap"] = json.dumps(dict(bus.tick(clock()), build=BUILD), allow_nan=False).encode()
             time.sleep(0.05)
-    threading.Thread(target=ticker, daemon=True).start()
+    threading.Thread(target=guarded, args=(ticker,), daemon=True).start()
 
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *x):
@@ -576,8 +582,8 @@ def main():
 
         def do_GET(self):
             if self.path == "/":
-                self.send(PAGE.encode(), "text/html; charset=utf-8")
-            elif self.path.startswith("/fonts/") and self.path[7:] in FONT_FILES:
+                self.send(PAGE.replace("__BUILD__", BUILD).encode(), "text/html; charset=utf-8")
+            elif self.path.startswith("/fonts/") and self.path[7:] in FONT_FILES and (FONTS / self.path[7:]).is_file():
                 self.send((FONTS / self.path[7:]).read_bytes(), "font/woff2")
             elif self.path == "/info":
                 self.send(json.dumps(info).encode(), "application/json")

@@ -113,7 +113,7 @@ lnx 'which canopend cocomm' | grep -c bin/ | grep -q 2 || setup_fail "tester bin
   EXTRA_BINS=\"$CO_BUILD/canopend.linux-x86_64 $CO_BUILD/cocomm.linux-x86_64\" scripts/build-linux-guest.sh && scripts/run-linux-guest.sh start"
 NCPU=$(qnx 'pidin info' | grep -c '^Processor')
 log "QNX: $(qnx 'uname -sr'), $NCPU vCPUs; Linux: $(lnx 'uname -r')"
-qnx 'slay -f canopend >/dev/null 2>&1; sleep 0.5'   # a running binary cannot be overwritten
+qnx 'touch /tmp/ecu-stop; slay -f canopend >/dev/null 2>&1; sleep 1.5; slay -f canopend >/dev/null 2>&1; rm -f /tmp/ecu-stop'   # stops a respawn loop left by an aborted run; a running binary cannot be overwritten
 scp -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$QNX_KEY" -P "$QNX_PORT" \
 	"$CO_BUILD/canopend.qnx-x86_64" root@127.0.0.1:/tmp/canopend || setup_fail "copy canopend to QNX"
 log "ECU binary: $(sha256sum "$CO_BUILD/canopend.qnx-x86_64" | cut -c1-16) canopend.qnx-x86_64"
@@ -233,7 +233,8 @@ restart_run() {
 		co "$TESTER w 0x1016 1 u32 $(printf '0x%04X%04X' $ECU $CONSUMER_MS)"   # tester watches the ECU
 		sleep 0.5
 		cap_start "$1"; sleep 1
-		qnx 'slay -s KILL canopend' 2>&1; k=$(now)
+		n=$(qnx 'slay -s KILL canopend >/dev/null 2>&1; echo $?'); k=$(now)   # QNX slay exits with the number it killed
+		[ "$n" = 1 ] || k=0                                                    # 0 tells the check the kill failed
 		sleep 3
 		cap_stop
 		co "$TESTER w 0x1016 1 u32 0"
@@ -242,7 +243,7 @@ restart_run() {
 }
 log "--- case ecu-restart"
 t=$(now); read -r k t1 <<< "$(restart_run ecu-restart-control 0)"; [ -n "$t1" ] || { k=0; t1=0; }   # a failed run must not shift the arguments
-expect_fail ecu-restart.negative-control "$t" "no boot-up" check ecu-restart "$OUT/candump-ecu-restart-control.log" $ECU $TESTER "$k" 150 "$t1"
+expect_fail ecu-restart.negative-control "$t" "went silent after the kill and sent no boot-up" check ecu-restart "$OUT/candump-ecu-restart-control.log" $ECU $TESTER "$k" 150 "$t1"
 t=$(now); read -r k t1 <<< "$(restart_run ecu-restart 1)"; [ -n "$t1" ] || { k=0; t1=0; }
 expect_pass ecu-restart "$t" check ecu-restart "$OUT/candump-ecu-restart.log" $ECU $TESTER "$k" 150 "$t1"
 supervisor_stop
@@ -253,7 +254,9 @@ supervisor_stop
 load_run() {
 	ecu_start "$2" "$(( $2 + 1 ))"; wait_state 05 6 || log "warning: ECU not operational before load"
 	cap_start "$1"
-	local out; out=$(qnx "on -p 40 sh -s" 2>&1 <<-EOF
+	# The script is copied first and run from a file: the busy loops starve sshd, so a shell that
+	# read its script through ssh (sh -s) could never reach the line that stops them.
+	qnx "cat > /tmp/vehicle-load.sh" <<-EOF
 		pids=""; i=0
 		while [ \$i -lt $NCPU ]; do on -p ${LOAD_PRIO}r sh -c 'while :; do :; done' & pids="\$pids \$!"; i=\$((i + 1)); done
 		echo "\$pids" > /tmp/vehicle-hogs.pids
@@ -263,7 +266,7 @@ load_run() {
 		echo "load: \$n busy loops still running at the end"
 		kill \$pids; rm -f /tmp/vehicle-hogs.pids
 	EOF
-	)
+	local out; out=$(qnx "on -p 40 sh /tmp/vehicle-load.sh" 2>&1)
 	cap_stop
 	printf '%s\n' "$out" >> "$LOG"
 	# check only this run's output, not the accumulated log
